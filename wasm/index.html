@@ -368,36 +368,43 @@
       if (!text) return;
       const speed = parseFloat(document.getElementById("speed").value) || 1.0;
       const spk = parseInt(speakerSelect.value, 10) || 0;
-      ModuleRef._vtts_wasm_set_speaker(spk);
+      let textPtr = 0;
+      try {
+        ModuleRef._vtts_wasm_set_speaker(spk);
 
-      const enc = new TextEncoder().encode(text + "\0");
-      const textPtr = ModuleRef._vtts_wasm_alloc(enc.length);
-      ModuleRef.HEAPU8.set(enc, textPtr);
+        const enc = new TextEncoder().encode(text + "\0");
+        textPtr = ModuleRef._vtts_wasm_alloc(enc.length);
+        ModuleRef.HEAPU8.set(enc, textPtr);
 
-      const t0 = performance.now();
-      const nSamples = ModuleRef._vtts_wasm_synthesize(textPtr, speed);
-      const ms = (performance.now() - t0).toFixed(1);
-      ModuleRef._vtts_wasm_free(textPtr);
+        const t0 = performance.now();
+        const nSamples = ModuleRef._vtts_wasm_synthesize(textPtr, speed);
+        const ms = (performance.now() - t0).toFixed(1);
+        ModuleRef._vtts_wasm_free(textPtr);
+        textPtr = 0;
 
-      if (nSamples <= 0) {
-        setStatus("Synthesis failed.");
-        return;
+        if (nSamples <= 0) {
+          setStatus("Synthesis failed.");
+          return;
+        }
+        const sr = ModuleRef._vtts_wasm_sample_rate();
+        const pcmPtr = ModuleRef._vtts_wasm_pcm_ptr();
+        const pcm = new Float32Array(ModuleRef.HEAPF32.buffer, pcmPtr, nSamples).slice();
+        const dur = nSamples / sr;
+        const rtf = (parseFloat(ms) / 1000) / dur;
+        setStatus(`Speaker ${spk} | ${dur.toFixed(2)}s audio in ${ms} ms | RTF=${rtf.toFixed(4)} (${(1 / rtf).toFixed(1)}x realtime)`, true);
+
+        drawWaveform(pcm);
+        lastWavBlob = encodeWav(pcm, sr);
+        if (lastAudioUrl) URL.revokeObjectURL(lastAudioUrl);
+        lastAudioUrl = URL.createObjectURL(lastWavBlob);
+        player.src = lastAudioUrl;
+        player.hidden = false;
+        player.play().catch(() => {});
+        dlBtn.disabled = false;
+      } catch (err) {
+        if (textPtr) ModuleRef._vtts_wasm_free(textPtr);
+        setStatus(`Synthesis error: ${err.message}`);
       }
-      const sr = ModuleRef._vtts_wasm_sample_rate();
-      const pcmPtr = ModuleRef._vtts_wasm_pcm_ptr();
-      const pcm = new Float32Array(ModuleRef.HEAPF32.buffer, pcmPtr, nSamples).slice();
-      const dur = nSamples / sr;
-      const rtf = (parseFloat(ms) / 1000) / dur;
-      setStatus(`Speaker ${spk} | ${dur.toFixed(2)}s audio in ${ms} ms | RTF=${rtf.toFixed(4)} (${(1 / rtf).toFixed(1)}x realtime)`, true);
-
-      drawWaveform(pcm);
-      lastWavBlob = encodeWav(pcm, sr);
-      if (lastAudioUrl) URL.revokeObjectURL(lastAudioUrl);
-      lastAudioUrl = URL.createObjectURL(lastWavBlob);
-      player.src = lastAudioUrl;
-      player.hidden = false;
-      player.play().catch(() => {});
-      dlBtn.disabled = false;
     });
 
     dlBtn.addEventListener("click", () => {

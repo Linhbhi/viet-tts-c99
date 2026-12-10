@@ -38,11 +38,11 @@ jobs:
           cp wasm/index.html _site/index.html
           cp build/vtts.js _site/vtts.js
           cp build/vtts.wasm _site/vtts.wasm
-          curl -fL -o _site/models/viet_tts_v8_q4q8.vtts \
+          curl -fL --retry 3 --retry-delay 2 -o _site/models/viet_tts_v8_q4q8.vtts \
             https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_q4q8.vtts
-          curl -fL -o _site/models/viet_tts_v8_q8.vtts \
+          curl -fL --retry 3 --retry-delay 2 -o _site/models/viet_tts_v8_q8.vtts \
             https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_q8.vtts
-          curl -fL -o _site/models/viet_tts_v8_q4.vtts \
+          curl -fL --retry 3 --retry-delay 2 -o _site/models/viet_tts_v8_q4.vtts \
             https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_q4.vtts
 
       - uses: actions/upload-pages-artifact@v3

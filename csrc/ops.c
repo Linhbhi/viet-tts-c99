@@ -1400,8 +1400,8 @@ static void q4_gemm_4rows(const int8_t *xq0, const int8_t *xq1, const int8_t *xq
 
 static void linear_q8_range(const float *x, const int8_t *w_q8, const float *scales, const float *b,
                             float *out, int t0, int t1, int o0, int o1, int in_dim, int out_dim) {
-    int8_t stack_buf[4 * 4096];
-    int8_t *xq = (in_dim <= 4096) ? stack_buf : (int8_t *)malloc(4u * (size_t)in_dim);
+    int8_t stack_buf[4 * 2048];
+    int8_t *xq = (in_dim <= 2048) ? stack_buf : (int8_t *)malloc(4u * (size_t)in_dim);
     if (!xq) return;
     int t = t0;
     for (; t + 4 <= t1; t += 4) {
@@ -1429,8 +1429,8 @@ static void linear_q8_range(const float *x, const int8_t *w_q8, const float *sca
 
 static void linear_q4_range(const float *x, const uint8_t *w_q4, const uint16_t *scales_f16, const float *b,
                             float *out, int t0, int t1, int o0, int o1, int in_dim, int out_dim) {
-    int8_t stack_buf[4 * 4096];
-    int8_t *xq = (in_dim <= 4096) ? stack_buf : (int8_t *)malloc(4u * (size_t)in_dim);
+    int8_t stack_buf[4 * 2048];
+    int8_t *xq = (in_dim <= 2048) ? stack_buf : (int8_t *)malloc(4u * (size_t)in_dim);
     if (!xq) return;
     int t = t0;
     for (; t + 4 <= t1; t += 4) {
@@ -1463,8 +1463,8 @@ static void conv1d_fused_range(const float *x, int is_q4,
                                int T, int t0, int t1, int in_c, int out_c,
                                int k, int dilation, float lrelu_slope, int add_to_out) {
     const int in_dim = k * in_c;
-    int8_t stack_buf[4 * 4096];
-    int8_t *xq = (in_dim <= 4096) ? stack_buf : (int8_t *)malloc(4u * (size_t)in_dim);
+    int8_t stack_buf[4 * 2048];
+    int8_t *xq = (in_dim <= 2048) ? stack_buf : (int8_t *)malloc(4u * (size_t)in_dim);
     if (!xq) return;
     int t = t0;
     for (; t + 4 <= t1; t += 4) {
@@ -1515,8 +1515,8 @@ static void conv1d_fp32_range(const float *x, const float *w, const float *b, fl
     const int in_dim = k * in_c;
     const int pad = (k / 2) * dilation;
     const size_t row_bytes = (size_t)in_c * sizeof(float);
-    float stack_col[4 * 4096];
-    float *col = (in_dim <= 4096) ? stack_col : (float *)malloc(4u * (size_t)in_dim * sizeof(float));
+    float stack_col[4 * 512];
+    float *col = (in_dim <= 512) ? stack_col : (float *)malloc(4u * (size_t)in_dim * sizeof(float));
     if (!col) return;
     for (int ts = t0; ts < t1; ts += 4) {
         int chunk = t1 - ts;
