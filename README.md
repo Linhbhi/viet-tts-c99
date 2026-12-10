@@ -4,7 +4,7 @@
 
 Offline 5-speaker Vietnamese Text-to-Speech engine written in pure **C99** with zero external runtime dependencies beyond `libc`, `libm`, and optional POSIX `pthreads`.
 
-- **Stripped CLI binary:** `132 KB` (ARM64 NEON)
+- **Stripped CLI binary:** `~196 KB` (ARM64 NEON)
 - **Model size (5 speakers, 22,050 Hz):** `1.12 MB` (`Q4`) / `1.46 MB` (`Q4Q8`) / `1.71 MB` (`Q8`) / `5.80 MB` (`FP32`)
 - **CPU speed:** `~8.6x–9.8x realtime` (`RTF ~0.10–0.12`) on ARM64 NEON (`load` ~1.2–3.0 ms via `mmap`)
 - **Targets:** Linux/macOS/Android (ARM64 NEON, x86-64 AVX2, portable scalar) and WebAssembly (`wasm32` SIMD128)
@@ -50,9 +50,9 @@ Model weights are hosted on [GitHub Releases (`v1.0.0`)](https://github.com/Linh
 ### 1. Build
 
 ```bash
-make          # build build/vtts (default SIMD + pthreads)
-make native   # build with -march=native
-make scalar   # build portable scalar reference build/vtts-scalar
+make          # portable build (arm64-neon-i8 on ARM64, portable-scalar on x86-64) + pthreads
+make native   # native SIMD build (-march=native: enables x86_64-avx2-i8 / arm64-neon-sdot)
+make scalar   # portable scalar reference build/vtts-scalar
 make wasm     # build build/vtts.js + build/vtts.wasm (requires Emscripten emcc)
 ```
 
@@ -120,7 +120,7 @@ For WebAssembly or embedded buffers, use `vtts_load_buffer(data, size)` and see 
 1. **Frontend ([`csrc/g2p_vi.c`](csrc/g2p_vi.c)):** Pure C99 UTF-8 NFC/NFD Vietnamese text normalizer (integers up to 12 digits, decimals, `%`, `đ`) and phonemic syllable parser (`Onset + Medial + Nucleus + Coda + Tone`) with fused rounded nuclei (`oa, oă, oe, uâ, uê, uy, uyê, uơ`).
 2. **Acoustic & Duration Backbone ([`python/model_v8.py`](python/model_v8.py)):** Token-context ConvNeXt (`3` blocks, `k=5`, `D=128`) → depthwise-separable duration head → length regulator with 4-channel intra-phoneme phase → frame-rate ConvNeXt (`5` blocks, `k=7`, `D=128`) → `192`-ch latent `z_hat` (`~1.45M` total parameters, no flow or transformer self-attention at inference).
 3. **Vocoder & PQMF Synthesis:** Speaker-conditioned MB-iSTFTNet with BigVGAN `Snake1d` activations, 2 upsampling stages (`[4, 4]`), 4-band iSTFT (`n_fft=16`, `hop=4`), and a 62-tap Kaiser PQMF synthesis filterbank producing `22,050 Hz` audio.
-4. **C99 Runtime ([`csrc/ops.c`](csrc/ops.c), [`csrc/vtts.c`](csrc/vtts.c), [`csrc/istft.c`](csrc/istft.c)):** Memory-mapped `.vtts` loader (`64`-byte aligned tensors, LayerNorm and LayerScale folded at export), static workspace allocation, Radix-2 iSTFT, and 5 SIMD backends (`arm64-neon-sdot`, `arm64-neon-i8`, `x86_64-avx2-i8`, `wasm-simd128-i8`, `portable-scalar`).
+4. **C99 Runtime ([`csrc/ops.c`](csrc/ops.c), [`csrc/vtts.c`](csrc/vtts.c), [`csrc/istft.c`](csrc/istft.c)):** Memory-mapped `.vtts` loader (`64`-byte aligned tensors, LayerNorm and LayerScale folded at export), static workspace allocation, Radix-2 iSTFT, and 5 compile-time backends selected via preprocessor macros (`arm64-neon-sdot`, `arm64-neon-i8`, `x86_64-avx2-i8`, `wasm-simd128-i8`, `portable-scalar` — use `make native` on x86-64 to enable AVX2).
 
 ---
 

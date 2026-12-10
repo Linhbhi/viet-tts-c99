@@ -1,21 +1,29 @@
-CC      ?= gcc
-CFLAGS  ?= -std=c99 -O3 -Wall -Wextra -Werror -ffast-math -fno-finite-math-only -DVTTS_USE_THREADS
-LDFLAGS ?= -lm -pthread
+CC           ?= gcc
+CFLAGS       ?= -std=c99 -O3 -Wall -Wextra -Werror -ffast-math -fno-finite-math-only -DVTTS_USE_THREADS
+NATIVE_FLAGS ?= -march=native
+LDFLAGS      ?= -lm -pthread
 
 BUILD_DIR := build
 CORE_SRCS := csrc/g2p_vi.c csrc/ops.c csrc/istft.c csrc/vtts.c
+FLAGS_STAMP := $(BUILD_DIR)/.cflags
+ARCH_CFLAGS := $(filter -march=% -mcpu=% -mtune=% -mavx% -mfma,$(CFLAGS))
 
-.PHONY: all native scalar clean test wasm
+.PHONY: all native scalar clean test wasm force_cflags
 
 all: $(BUILD_DIR)/vtts
 
 native:
-	$(MAKE) CFLAGS="$(CFLAGS) -march=native" all
+	$(MAKE) CFLAGS="$(CFLAGS) $(NATIVE_FLAGS)" all
+
+force_cflags:
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
 
-$(BUILD_DIR)/vtts: $(CORE_SRCS) csrc/main.c | $(BUILD_DIR)
+$(FLAGS_STAMP): force_cflags | $(BUILD_DIR)
+	@printf '%s\n' '$(CFLAGS)' | cmp -s - $@ || printf '%s\n' '$(CFLAGS)' > $@
+
+$(BUILD_DIR)/vtts: $(CORE_SRCS) csrc/main.c $(FLAGS_STAMP) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(CORE_SRCS) csrc/main.c -o $@ $(LDFLAGS)
 	strip $@ 2>/dev/null || true
 	@ls -lh $@
@@ -28,18 +36,20 @@ $(BUILD_DIR)/test_g2p_cli: csrc/g2p_vi.c tests/test_g2p_cli.c | $(BUILD_DIR)
 	$(CC) -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all \
 		csrc/g2p_vi.c tests/test_g2p_cli.c -o $@
 
-$(BUILD_DIR)/test_kernels: $(CORE_SRCS) tests/test_kernels.c | $(BUILD_DIR)
-	$(CC) -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all \
+$(BUILD_DIR)/test_kernels: $(CORE_SRCS) tests/test_kernels.c $(FLAGS_STAMP) | $(BUILD_DIR)
+	$(CC) -std=c99 -O2 -Wall -Wextra -Werror $(ARCH_CFLAGS) -fsanitize=undefined -fno-sanitize-recover=all \
 		$(CORE_SRCS) tests/test_kernels.c -o $@ $(LDFLAGS)
 
-test: all scalar $(BUILD_DIR)/test_g2p_cli $(BUILD_DIR)/test_kernels
-	@echo "=== [1/5] G2P Parity Test (Python vs C99) ==="
+test:
+	$(MAKE) CFLAGS="$(CFLAGS) $(NATIVE_FLAGS)" $(BUILD_DIR)/vtts $(BUILD_DIR)/test_kernels
+	$(MAKE) scalar $(BUILD_DIR)/test_g2p_cli
+	@echo "=== [1/6] G2P Parity Test (Python vs C99) ==="
 	python3 tests/test_g2p_parity.py
-	@echo "=== [2/5] Kernel SIMD + Loader Fuzz + WAV Tests (UBSan) ==="
+	@echo "=== [2/6] Kernel SIMD + Loader Fuzz + WAV Tests (UBSan) ==="
 	./$(BUILD_DIR)/test_kernels
-	@echo "=== [3/5] End-to-End Model Parity & Speed Benchmark (v5 FP32/Q8/Q4Q8/Q4) ==="
+	@echo "=== [3/6] End-to-End Model Parity & Speed Benchmark (v5 FP32/Q8/Q4Q8/Q4) ==="
 	python3 tests/test_e2e_parity.py
-	@echo "=== [4/5] End-to-End Model Parity & Speed Benchmark (v7 MB-iSTFT-VITS-Lite) ==="
+	@echo "=== [4/6] End-to-End Model Parity & Speed Benchmark (v7 MB-iSTFT-VITS-Lite) ==="
 	python3 tests/test_e2e_v7_parity.py
 	@echo "=== [5/6] End-to-End Model Parity & Speed Benchmark (v8 5-Speaker Distilled) ==="
 	python3 tests/test_e2e_v8_parity.py

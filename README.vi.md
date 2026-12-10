@@ -4,7 +4,7 @@
 
 Engine tổng hợp giọng nói tiếng Việt (TTS) 5 giọng đọc chạy hoàn toàn offline, viết bằng **C99 thuần** và không phụ thuộc thư viện ngoài nào ngoài `libc`, `libm` (tùy chọn thêm POSIX `pthreads`).
 
-- **Kích thước binary CLI (đã strip):** `132 KB` (ARM64 NEON)
+- **Kích thước binary CLI (đã strip):** `~196 KB` (ARM64 NEON)
 - **Kích thước model (5 giọng đọc, 22,050 Hz):** `1.12 MB` (`Q4`) / `1.46 MB` (`Q4Q8`) / `1.71 MB` (`Q8`) / `5.80 MB` (`FP32`)
 - **Tốc độ CPU:** `~8.6x–9.8x realtime` (`RTF ~0.10–0.12`) trên ARM64 NEON (nạp model qua `mmap` mất ~1.2–3.0 ms)
 - **Nền tảng hỗ trợ:** Linux/macOS/Android (ARM64 NEON, x86-64 AVX2, scalar chuẩn) và WebAssembly (`wasm32` SIMD128)
@@ -50,8 +50,8 @@ Các file trọng số được tách sang mục [GitHub Releases (`v1.0.0`)](ht
 ### 1. Biên dịch
 
 ```bash
-make          # tạo build/vtts (SIMD mặc định + pthreads)
-make native   # biên dịch tối ưu cho CPU hiện tại (-march=native)
+make          # bản portable (arm64-neon-i8 trên ARM64, portable-scalar trên x86-64) + pthreads
+make native   # bản SIMD cho CPU hiện tại (-march=native: bật x86_64-avx2-i8 / arm64-neon-sdot)
 make scalar   # tạo bản scalar tham chiếu build/vtts-scalar
 make wasm     # tạo build/vtts.js + build/vtts.wasm (cần Emscripten emcc)
 ```
@@ -120,7 +120,7 @@ Với WebAssembly hoặc dữ liệu nằm sẵn trong RAM, dùng `vtts_load_buf
 1. **Xử lý văn bản đầu vào ([`csrc/g2p_vi.c`](csrc/g2p_vi.c)):** Chuẩn hóa UTF-8 NFC/NFD hoàn toàn bằng C99 (đọc số nguyên tới 12 chữ số, số thập phân, `%`, `đ`) và tách âm tiết (`Âm đầu + Âm đệm + Âm chính + Âm cuối + Thanh điệu`), gộp sẵn các vần tròn môi (`oa, oă, oe, uâ, uê, uy, uyê, uơ`).
 2. **Mạng Acoustic & Duration ([`python/model_v8.py`](python/model_v8.py)):** Token-context ConvNeXt (`3` block, `k=5`, `D=128`) → dự đoán duration (DW-Sep Conv1D) → bộ điều chỉnh độ dài kèm pha vị trí nội âm vị 4 kênh → Frame-rate ConvNeXt (`5` block, `k=7`, `D=128`) → latent `z_hat` `192` kênh (tổng `~1.45M` tham số, không dùng Flow hay Transformer self-attention khi suy luận).
 3. **Vocoder & PQMF:** MB-iSTFTNet điều kiện hóa theo 5 giọng đọc dùng hàm kích hoạt BigVGAN `Snake1d`, 2 tầng upsample (`[4, 4]`), iSTFT 4 băng tần (`n_fft=16`, `hop=4`) và bộ lọc tổng hợp Kaiser PQMF 62-tap xuất âm thanh `22,050 Hz`.
-4. **C99 Runtime ([`csrc/ops.c`](csrc/ops.c), [`csrc/vtts.c`](csrc/vtts.c), [`csrc/istft.c`](csrc/istft.c)):** Nạp file `.vtts` qua `mmap` (căn lề `64` byte, gộp sẵn LayerNorm và LayerScale lúc export), Radix-2 iSTFT và 5 backend SIMD (`arm64-neon-sdot`, `arm64-neon-i8`, `x86_64-avx2-i8`, `wasm-simd128-i8`, `portable-scalar`).
+4. **C99 Runtime ([`csrc/ops.c`](csrc/ops.c), [`csrc/vtts.c`](csrc/vtts.c), [`csrc/istft.c`](csrc/istft.c)):** Nạp file `.vtts` qua `mmap` (căn lề `64` byte, gộp sẵn LayerNorm và LayerScale lúc export), Radix-2 iSTFT và 5 backend chọn lúc biên dịch (`arm64-neon-sdot`, `arm64-neon-i8`, `x86_64-avx2-i8`, `wasm-simd128-i8`, `portable-scalar` — dùng `make native` trên x86-64 để bật AVX2).
 
 ---
 
