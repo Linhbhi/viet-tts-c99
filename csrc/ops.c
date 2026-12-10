@@ -504,9 +504,91 @@ static inline float neon_dot_fp32(const float *a, const float *b, int n) {
     return sum;
 }
 
+static void linear_fp32_4rows(const float *x0, const float *x1, const float *x2, const float *x3,
+                              const float *w, const float *b,
+                              float *y0, float *y1, float *y2, float *y3,
+                              int o0, int o1, int in_dim) {
+    int o = o0;
+    for (; o + 4 <= o1; o += 4) {
+        const float *w0 = w + (size_t)(o + 0) * (size_t)in_dim;
+        const float *w1 = w + (size_t)(o + 1) * (size_t)in_dim;
+        const float *w2 = w + (size_t)(o + 2) * (size_t)in_dim;
+        const float *w3 = w + (size_t)(o + 3) * (size_t)in_dim;
+        float32x4_t a00 = vdupq_n_f32(0.0f), a01 = vdupq_n_f32(0.0f), a02 = vdupq_n_f32(0.0f), a03 = vdupq_n_f32(0.0f);
+        float32x4_t a10 = vdupq_n_f32(0.0f), a11 = vdupq_n_f32(0.0f), a12 = vdupq_n_f32(0.0f), a13 = vdupq_n_f32(0.0f);
+        float32x4_t a20 = vdupq_n_f32(0.0f), a21 = vdupq_n_f32(0.0f), a22 = vdupq_n_f32(0.0f), a23 = vdupq_n_f32(0.0f);
+        float32x4_t a30 = vdupq_n_f32(0.0f), a31 = vdupq_n_f32(0.0f), a32 = vdupq_n_f32(0.0f), a33 = vdupq_n_f32(0.0f);
+        int i = 0;
+        for (; i + 4 <= in_dim; i += 4) {
+            float32x4_t vx0 = vld1q_f32(x0 + i);
+            float32x4_t vx1 = vld1q_f32(x1 + i);
+            float32x4_t vx2 = vld1q_f32(x2 + i);
+            float32x4_t vx3 = vld1q_f32(x3 + i);
+            float32x4_t vw = vld1q_f32(w0 + i);
+            a00 = vfmaq_f32(a00, vx0, vw); a10 = vfmaq_f32(a10, vx1, vw);
+            a20 = vfmaq_f32(a20, vx2, vw); a30 = vfmaq_f32(a30, vx3, vw);
+            vw = vld1q_f32(w1 + i);
+            a01 = vfmaq_f32(a01, vx0, vw); a11 = vfmaq_f32(a11, vx1, vw);
+            a21 = vfmaq_f32(a21, vx2, vw); a31 = vfmaq_f32(a31, vx3, vw);
+            vw = vld1q_f32(w2 + i);
+            a02 = vfmaq_f32(a02, vx0, vw); a12 = vfmaq_f32(a12, vx1, vw);
+            a22 = vfmaq_f32(a22, vx2, vw); a32 = vfmaq_f32(a32, vx3, vw);
+            vw = vld1q_f32(w3 + i);
+            a03 = vfmaq_f32(a03, vx0, vw); a13 = vfmaq_f32(a13, vx1, vw);
+            a23 = vfmaq_f32(a23, vx2, vw); a33 = vfmaq_f32(a33, vx3, vw);
+        }
+        float32x4_t r0 = vpaddq_f32(vpaddq_f32(a00, a01), vpaddq_f32(a02, a03));
+        float32x4_t r1 = vpaddq_f32(vpaddq_f32(a10, a11), vpaddq_f32(a12, a13));
+        float32x4_t r2 = vpaddq_f32(vpaddq_f32(a20, a21), vpaddq_f32(a22, a23));
+        float32x4_t r3 = vpaddq_f32(vpaddq_f32(a30, a31), vpaddq_f32(a32, a33));
+        if (b) {
+            float32x4_t vb = vld1q_f32(b + o);
+            r0 = vaddq_f32(r0, vb); r1 = vaddq_f32(r1, vb);
+            r2 = vaddq_f32(r2, vb); r3 = vaddq_f32(r3, vb);
+        }
+        if (i < in_dim) {
+            float s0[4], s1[4], s2[4], s3[4];
+            vst1q_f32(s0, r0); vst1q_f32(s1, r1); vst1q_f32(s2, r2); vst1q_f32(s3, r3);
+            for (; i < in_dim; i++) {
+                float xv0 = x0[i], xv1 = x1[i], xv2 = x2[i], xv3 = x3[i];
+                float wv0 = w0[i], wv1 = w1[i], wv2 = w2[i], wv3 = w3[i];
+                s0[0] += xv0 * wv0; s0[1] += xv0 * wv1; s0[2] += xv0 * wv2; s0[3] += xv0 * wv3;
+                s1[0] += xv1 * wv0; s1[1] += xv1 * wv1; s1[2] += xv1 * wv2; s1[3] += xv1 * wv3;
+                s2[0] += xv2 * wv0; s2[1] += xv2 * wv1; s2[2] += xv2 * wv2; s2[3] += xv2 * wv3;
+                s3[0] += xv3 * wv0; s3[1] += xv3 * wv1; s3[2] += xv3 * wv2; s3[3] += xv3 * wv3;
+            }
+            r0 = vld1q_f32(s0); r1 = vld1q_f32(s1); r2 = vld1q_f32(s2); r3 = vld1q_f32(s3);
+        }
+        vst1q_f32(y0 + o, r0); vst1q_f32(y1 + o, r1); vst1q_f32(y2 + o, r2); vst1q_f32(y3 + o, r3);
+    }
+    for (; o < o1; o++) {
+        const float *wr = w + (size_t)o * (size_t)in_dim;
+        float bo = b ? b[o] : 0.0f;
+        y0[o] = bo + neon_dot_fp32(x0, wr, in_dim);
+        y1[o] = bo + neon_dot_fp32(x1, wr, in_dim);
+        y2[o] = bo + neon_dot_fp32(x2, wr, in_dim);
+        y3[o] = bo + neon_dot_fp32(x3, wr, in_dim);
+    }
+}
+
 static void linear_fp32_range(const float *x, const float *w, const float *b, float *out,
                               int t0, int t1, int o0, int o1, int in_dim, int out_dim) {
-    for (int t = t0; t < t1; t++) {
+    int t = t0;
+    if (in_dim >= 32) {
+        for (; t + 4 <= t1; t += 4) {
+            linear_fp32_4rows(x + (size_t)(t + 0) * (size_t)in_dim,
+                              x + (size_t)(t + 1) * (size_t)in_dim,
+                              x + (size_t)(t + 2) * (size_t)in_dim,
+                              x + (size_t)(t + 3) * (size_t)in_dim,
+                              w, b,
+                              out + (size_t)(t + 0) * (size_t)out_dim,
+                              out + (size_t)(t + 1) * (size_t)out_dim,
+                              out + (size_t)(t + 2) * (size_t)out_dim,
+                              out + (size_t)(t + 3) * (size_t)out_dim,
+                              o0, o1, in_dim);
+        }
+    }
+    for (; t < t1; t++) {
         const float *xr = x + (size_t)t * (size_t)in_dim;
         float *yr = out + (size_t)t * (size_t)out_dim;
         for (int o = o0; o < o1; o++) {
@@ -813,9 +895,95 @@ static inline float avx2_dot_fp32(const float *a, const float *b, int n) {
     return sum;
 }
 
+static void linear_fp32_4rows(const float *x0, const float *x1, const float *x2, const float *x3,
+                              const float *w, const float *b,
+                              float *y0, float *y1, float *y2, float *y3,
+                              int o0, int o1, int in_dim) {
+    int o = o0;
+    for (; o + 4 <= o1; o += 4) {
+        const float *w0 = w + (size_t)(o + 0) * (size_t)in_dim;
+        const float *w1 = w + (size_t)(o + 1) * (size_t)in_dim;
+        const float *w2 = w + (size_t)(o + 2) * (size_t)in_dim;
+        const float *w3 = w + (size_t)(o + 3) * (size_t)in_dim;
+        __m256 a00 = _mm256_setzero_ps(), a01 = _mm256_setzero_ps(), a02 = _mm256_setzero_ps(), a03 = _mm256_setzero_ps();
+        __m256 a10 = _mm256_setzero_ps(), a11 = _mm256_setzero_ps(), a12 = _mm256_setzero_ps(), a13 = _mm256_setzero_ps();
+        __m256 a20 = _mm256_setzero_ps(), a21 = _mm256_setzero_ps(), a22 = _mm256_setzero_ps(), a23 = _mm256_setzero_ps();
+        __m256 a30 = _mm256_setzero_ps(), a31 = _mm256_setzero_ps(), a32 = _mm256_setzero_ps(), a33 = _mm256_setzero_ps();
+        int i = 0;
+        for (; i + 8 <= in_dim; i += 8) {
+            __m256 vx0 = _mm256_loadu_ps(x0 + i);
+            __m256 vx1 = _mm256_loadu_ps(x1 + i);
+            __m256 vx2 = _mm256_loadu_ps(x2 + i);
+            __m256 vx3 = _mm256_loadu_ps(x3 + i);
+            __m256 vw = _mm256_loadu_ps(w0 + i);
+            a00 = _mm256_add_ps(a00, _mm256_mul_ps(vx0, vw)); a10 = _mm256_add_ps(a10, _mm256_mul_ps(vx1, vw));
+            a20 = _mm256_add_ps(a20, _mm256_mul_ps(vx2, vw)); a30 = _mm256_add_ps(a30, _mm256_mul_ps(vx3, vw));
+            vw = _mm256_loadu_ps(w1 + i);
+            a01 = _mm256_add_ps(a01, _mm256_mul_ps(vx0, vw)); a11 = _mm256_add_ps(a11, _mm256_mul_ps(vx1, vw));
+            a21 = _mm256_add_ps(a21, _mm256_mul_ps(vx2, vw)); a31 = _mm256_add_ps(a31, _mm256_mul_ps(vx3, vw));
+            vw = _mm256_loadu_ps(w2 + i);
+            a02 = _mm256_add_ps(a02, _mm256_mul_ps(vx0, vw)); a12 = _mm256_add_ps(a12, _mm256_mul_ps(vx1, vw));
+            a22 = _mm256_add_ps(a22, _mm256_mul_ps(vx2, vw)); a32 = _mm256_add_ps(a32, _mm256_mul_ps(vx3, vw));
+            vw = _mm256_loadu_ps(w3 + i);
+            a03 = _mm256_add_ps(a03, _mm256_mul_ps(vx0, vw)); a13 = _mm256_add_ps(a13, _mm256_mul_ps(vx1, vw));
+            a23 = _mm256_add_ps(a23, _mm256_mul_ps(vx2, vw)); a33 = _mm256_add_ps(a33, _mm256_mul_ps(vx3, vw));
+        }
+        float s[4][4];
+        __m256 t01 = _mm256_hadd_ps(a00, a01), t23 = _mm256_hadd_ps(a02, a03);
+        __m256 sum0 = _mm256_hadd_ps(t01, t23);
+        __m128 r0 = _mm_add_ps(_mm256_castps256_ps128(sum0), _mm256_extractf128_ps(sum0, 1));
+        t01 = _mm256_hadd_ps(a10, a11); t23 = _mm256_hadd_ps(a12, a13);
+        sum0 = _mm256_hadd_ps(t01, t23);
+        __m128 r1 = _mm_add_ps(_mm256_castps256_ps128(sum0), _mm256_extractf128_ps(sum0, 1));
+        t01 = _mm256_hadd_ps(a20, a21); t23 = _mm256_hadd_ps(a22, a23);
+        sum0 = _mm256_hadd_ps(t01, t23);
+        __m128 r2 = _mm_add_ps(_mm256_castps256_ps128(sum0), _mm256_extractf128_ps(sum0, 1));
+        t01 = _mm256_hadd_ps(a30, a31); t23 = _mm256_hadd_ps(a32, a33);
+        sum0 = _mm256_hadd_ps(t01, t23);
+        __m128 r3 = _mm_add_ps(_mm256_castps256_ps128(sum0), _mm256_extractf128_ps(sum0, 1));
+        _mm_storeu_ps(s[0], r0); _mm_storeu_ps(s[1], r1); _mm_storeu_ps(s[2], r2); _mm_storeu_ps(s[3], r3);
+        for (; i < in_dim; i++) {
+            float xv0 = x0[i], xv1 = x1[i], xv2 = x2[i], xv3 = x3[i];
+            float wv0 = w0[i], wv1 = w1[i], wv2 = w2[i], wv3 = w3[i];
+            s[0][0] += xv0 * wv0; s[0][1] += xv0 * wv1; s[0][2] += xv0 * wv2; s[0][3] += xv0 * wv3;
+            s[1][0] += xv1 * wv0; s[1][1] += xv1 * wv1; s[1][2] += xv1 * wv2; s[1][3] += xv1 * wv3;
+            s[2][0] += xv2 * wv0; s[2][1] += xv2 * wv1; s[2][2] += xv2 * wv2; s[2][3] += xv2 * wv3;
+            s[3][0] += xv3 * wv0; s[3][1] += xv3 * wv1; s[3][2] += xv3 * wv2; s[3][3] += xv3 * wv3;
+        }
+        for (int c = 0; c < 4; c++) {
+            float bo = b ? b[o + c] : 0.0f;
+            y0[o + c] = bo + s[0][c]; y1[o + c] = bo + s[1][c];
+            y2[o + c] = bo + s[2][c]; y3[o + c] = bo + s[3][c];
+        }
+    }
+    for (; o < o1; o++) {
+        const float *wr = w + (size_t)o * (size_t)in_dim;
+        float bo = b ? b[o] : 0.0f;
+        y0[o] = bo + avx2_dot_fp32(x0, wr, in_dim);
+        y1[o] = bo + avx2_dot_fp32(x1, wr, in_dim);
+        y2[o] = bo + avx2_dot_fp32(x2, wr, in_dim);
+        y3[o] = bo + avx2_dot_fp32(x3, wr, in_dim);
+    }
+}
+
 static void linear_fp32_range(const float *x, const float *w, const float *b, float *out,
                               int t0, int t1, int o0, int o1, int in_dim, int out_dim) {
-    for (int t = t0; t < t1; t++) {
+    int t = t0;
+    if (in_dim >= 32) {
+        for (; t + 4 <= t1; t += 4) {
+            linear_fp32_4rows(x + (size_t)(t + 0) * (size_t)in_dim,
+                              x + (size_t)(t + 1) * (size_t)in_dim,
+                              x + (size_t)(t + 2) * (size_t)in_dim,
+                              x + (size_t)(t + 3) * (size_t)in_dim,
+                              w, b,
+                              out + (size_t)(t + 0) * (size_t)out_dim,
+                              out + (size_t)(t + 1) * (size_t)out_dim,
+                              out + (size_t)(t + 2) * (size_t)out_dim,
+                              out + (size_t)(t + 3) * (size_t)out_dim,
+                              o0, o1, in_dim);
+        }
+    }
+    for (; t < t1; t++) {
         const float *xr = x + (size_t)t * (size_t)in_dim;
         float *yr = out + (size_t)t * (size_t)out_dim;
         for (int o = o0; o < o1; o++) {
@@ -999,23 +1167,36 @@ static inline v128_t wasm_dot16_i8(v128_t acc, v128_t vx, v128_t vw) {
     return wasm_i32x4_add(acc, wasm_i32x4_add(d0, d1));
 }
 
+static void linear_fp32_1row(const float *xr, const float *w, const float *b, float *yr,
+                             int o0, int o1, int in_dim) {
+    for (int o = o0; o < o1; o++) {
+        const float *wr = w + (size_t)o * (size_t)in_dim;
+        v128_t acc = wasm_f32x4_splat(0.0f);
+        int i = 0;
+        for (; i + 4 <= in_dim; i += 4) {
+            acc = wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_v128_load(xr + i), wasm_v128_load(wr + i)));
+        }
+        float sum = wasm_f32x4_extract_lane(acc, 0) + wasm_f32x4_extract_lane(acc, 1) +
+                    wasm_f32x4_extract_lane(acc, 2) + wasm_f32x4_extract_lane(acc, 3);
+        for (; i < in_dim; i++) sum += xr[i] * wr[i];
+        yr[o] = (b ? b[o] : 0.0f) + sum;
+    }
+}
+
+static void linear_fp32_4rows(const float *x0, const float *x1, const float *x2, const float *x3,
+                              const float *w, const float *b,
+                              float *y0, float *y1, float *y2, float *y3,
+                              int o0, int o1, int in_dim) {
+    linear_fp32_1row(x0, w, b, y0, o0, o1, in_dim);
+    linear_fp32_1row(x1, w, b, y1, o0, o1, in_dim);
+    linear_fp32_1row(x2, w, b, y2, o0, o1, in_dim);
+    linear_fp32_1row(x3, w, b, y3, o0, o1, in_dim);
+}
+
 static void linear_fp32_range(const float *x, const float *w, const float *b, float *out,
                               int t0, int t1, int o0, int o1, int in_dim, int out_dim) {
     for (int t = t0; t < t1; t++) {
-        const float *xr = x + (size_t)t * (size_t)in_dim;
-        float *yr = out + (size_t)t * (size_t)out_dim;
-        for (int o = o0; o < o1; o++) {
-            const float *wr = w + (size_t)o * (size_t)in_dim;
-            v128_t acc = wasm_f32x4_splat(0.0f);
-            int i = 0;
-            for (; i + 4 <= in_dim; i += 4) {
-                acc = wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_v128_load(xr + i), wasm_v128_load(wr + i)));
-            }
-            float sum = wasm_f32x4_extract_lane(acc, 0) + wasm_f32x4_extract_lane(acc, 1) +
-                        wasm_f32x4_extract_lane(acc, 2) + wasm_f32x4_extract_lane(acc, 3);
-            for (; i < in_dim; i++) sum += xr[i] * wr[i];
-            yr[o] = (b ? b[o] : 0.0f) + sum;
-        }
+        linear_fp32_1row(x + (size_t)t * (size_t)in_dim, w, b, out + (size_t)t * (size_t)out_dim, o0, o1, in_dim);
     }
 }
 
@@ -1128,17 +1309,30 @@ static void q4_gemm_1row(const int8_t *xq, float xs,
 #else
 
 /* Portable / AVX2 / WASM-SIMD fallbacks sharing the exact same W8A8/W4A8 math */
+static void linear_fp32_1row(const float *xr, const float *w, const float *b, float *yr,
+                             int o0, int o1, int in_dim) {
+    for (int o = o0; o < o1; o++) {
+        const float *wr = w + (size_t)o * (size_t)in_dim;
+        float acc = b ? b[o] : 0.0f;
+        for (int i = 0; i < in_dim; i++) acc += xr[i] * wr[i];
+        yr[o] = acc;
+    }
+}
+
+static void linear_fp32_4rows(const float *x0, const float *x1, const float *x2, const float *x3,
+                              const float *w, const float *b,
+                              float *y0, float *y1, float *y2, float *y3,
+                              int o0, int o1, int in_dim) {
+    linear_fp32_1row(x0, w, b, y0, o0, o1, in_dim);
+    linear_fp32_1row(x1, w, b, y1, o0, o1, in_dim);
+    linear_fp32_1row(x2, w, b, y2, o0, o1, in_dim);
+    linear_fp32_1row(x3, w, b, y3, o0, o1, in_dim);
+}
+
 static void linear_fp32_range(const float *x, const float *w, const float *b, float *out,
                               int t0, int t1, int o0, int o1, int in_dim, int out_dim) {
     for (int t = t0; t < t1; t++) {
-        const float *xr = x + (size_t)t * (size_t)in_dim;
-        float *yr = out + (size_t)t * (size_t)out_dim;
-        for (int o = o0; o < o1; o++) {
-            const float *wr = w + (size_t)o * (size_t)in_dim;
-            float acc = b ? b[o] : 0.0f;
-            for (int i = 0; i < in_dim; i++) acc += xr[i] * wr[i];
-            yr[o] = acc;
-        }
+        linear_fp32_1row(x + (size_t)t * (size_t)in_dim, w, b, out + (size_t)t * (size_t)out_dim, o0, o1, in_dim);
     }
 }
 
@@ -1316,23 +1510,228 @@ static void conv1d_fused_range(const float *x, int is_q4,
     if (xq != stack_buf) free(xq);
 }
 
+static void conv1d_fp32_range(const float *x, const float *w, const float *b, float *out,
+                              int T, int t0, int t1, int in_c, int out_c, int k, int dilation) {
+    const int in_dim = k * in_c;
+    const int pad = (k / 2) * dilation;
+    const size_t row_bytes = (size_t)in_c * sizeof(float);
+    float stack_col[4 * 4096];
+    float *col = (in_dim <= 4096) ? stack_col : (float *)malloc(4u * (size_t)in_dim * sizeof(float));
+    if (!col) return;
+    for (int ts = t0; ts < t1; ts += 4) {
+        int chunk = t1 - ts;
+        if (chunk > 4) chunk = 4;
+        for (int ti = 0; ti < chunk; ti++) {
+            int t = ts + ti;
+            float *dst = col + (size_t)ti * (size_t)in_dim;
+            for (int ki = 0; ki < k; ki++) {
+                int src_t = t + ki * dilation - pad;
+                if (src_t >= 0 && src_t < T) {
+                    memcpy(dst + (size_t)ki * (size_t)in_c, x + (size_t)src_t * (size_t)in_c, row_bytes);
+                } else {
+                    memset(dst + (size_t)ki * (size_t)in_c, 0, row_bytes);
+                }
+            }
+        }
+        if (chunk == 4 && in_dim >= 32) {
+            linear_fp32_4rows(col + 0u * (size_t)in_dim,
+                              col + 1u * (size_t)in_dim,
+                              col + 2u * (size_t)in_dim,
+                              col + 3u * (size_t)in_dim,
+                              w, b,
+                              out + (size_t)(ts + 0) * (size_t)out_c,
+                              out + (size_t)(ts + 1) * (size_t)out_c,
+                              out + (size_t)(ts + 2) * (size_t)out_c,
+                              out + (size_t)(ts + 3) * (size_t)out_c,
+                              0, out_c, in_dim);
+        } else {
+            linear_fp32_range(col, w, b, out + (size_t)ts * (size_t)out_c, 0, chunk, 0, out_c, in_dim, out_c);
+        }
+    }
+    if (col != stack_col) free(col);
+}
+
+static void snake_f32_range(const float *src, float *dst, int t0, int t1, int C, const float *alpha) {
+    float a_stack[256], inv_stack[256];
+    float *a_buf = (C <= 256) ? a_stack : (float *)malloc((size_t)C * sizeof(float));
+    float *inv_buf = (C <= 256) ? inv_stack : (float *)malloc((size_t)C * sizeof(float));
+    if (!a_buf || !inv_buf) {
+        if (a_buf != a_stack) free(a_buf);
+        if (inv_buf != inv_stack) free(inv_buf);
+        return;
+    }
+    for (int c = 0; c < C; c++) {
+        float a = alpha[c];
+        if (a < 1e-4f) a = 1e-4f;
+        a_buf[c] = a;
+        inv_buf[c] = 1.0f / a;
+    }
+
+#if defined(VTTS_USE_NEON) || defined(VTTS_USE_AVX2) || defined(VTTS_USE_WASM_SIMD)
+    const float k2oPi = 0.636619772367581343f;
+    const float kDP1  = 1.5703125f;
+    const float kDP2  = 4.837512969970703125e-4f;
+    const float kDP3  = 7.549789948768648e-8f;
+    const float kS1   = -0.16666667f;
+    const float kS2   =  0.0083333310f;
+    const float kS3   = -0.00019840874f;
+    const float kS4   =  2.7525562e-6f;
+    const float kC1   = -0.5f;
+    const float kC2   =  0.041666646f;
+    const float kC3   = -0.0013888378f;
+    const float kC4   =  2.4760495e-5f;
+#endif
+
+    for (int t = t0; t < t1; t++) {
+        const float *sr = src + (size_t)t * (size_t)C;
+        float *dr = dst + (size_t)t * (size_t)C;
+        int c = 0;
+#if defined(VTTS_USE_NEON)
+        const float32x4_t v2opi = vdupq_n_f32(k2oPi);
+        const float32x4_t vdp1 = vdupq_n_f32(kDP1), vdp2 = vdupq_n_f32(kDP2), vdp3 = vdupq_n_f32(kDP3);
+        const float32x4_t vs1 = vdupq_n_f32(kS1), vs2 = vdupq_n_f32(kS2), vs3 = vdupq_n_f32(kS3), vs4 = vdupq_n_f32(kS4);
+        const float32x4_t vc1 = vdupq_n_f32(kC1), vc2 = vdupq_n_f32(kC2), vc3 = vdupq_n_f32(kC3), vc4 = vdupq_n_f32(kC4);
+        const float32x4_t vone = vdupq_n_f32(1.0f), vlim = vdupq_n_f32(2048.0f);
+        const uint32x4_t uone = vdupq_n_u32(1u);
+        for (; c + 4 <= C; c += 4) {
+            float32x4_t vx = vld1q_f32(sr + c);
+            float32x4_t va = vld1q_f32(a_buf + c);
+            float32x4_t vinva = vld1q_f32(inv_buf + c);
+            float32x4_t ang = vmulq_f32(vx, va);
+            if (vmaxvq_u32(vcgtq_f32(vabsq_f32(ang), vlim)) != 0u) {
+                for (int j = 0; j < 4; j++) {
+                    float s = sinf(a_buf[c + j] * sr[c + j]);
+                    dr[c + j] = sr[c + j] + (s * s) * inv_buf[c + j];
+                }
+                continue;
+            }
+            float32x4_t qf = vrndnq_f32(vmulq_f32(ang, v2opi));
+            int32x4_t qi = vcvtq_s32_f32(qf);
+            float32x4_t r = vfmsq_f32(vfmsq_f32(vfmsq_f32(ang, qf, vdp1), qf, vdp2), qf, vdp3);
+            float32x4_t r2 = vmulq_f32(r, r);
+            float32x4_t ps = vfmaq_f32(vs3, r2, vs4);
+            ps = vfmaq_f32(vs2, r2, ps);
+            ps = vfmaq_f32(vs1, r2, ps);
+            ps = vfmaq_f32(r, vmulq_f32(r, r2), ps);
+            float32x4_t pc = vfmaq_f32(vc3, r2, vc4);
+            pc = vfmaq_f32(vc2, r2, pc);
+            pc = vfmaq_f32(vc1, r2, pc);
+            pc = vfmaq_f32(vone, r2, pc);
+            uint32x4_t odd = vtstq_u32(vreinterpretq_u32_s32(qi), uone);
+            float32x4_t poly = vbslq_f32(odd, pc, ps);
+            float32x4_t s2 = vmulq_f32(poly, poly);
+            vst1q_f32(dr + c, vfmaq_f32(vx, s2, vinva));
+        }
+#elif defined(VTTS_USE_AVX2)
+        const __m256 v2opi = _mm256_set1_ps(k2oPi);
+        const __m256 vdp1 = _mm256_set1_ps(kDP1), vdp2 = _mm256_set1_ps(kDP2), vdp3 = _mm256_set1_ps(kDP3);
+        const __m256 vs1 = _mm256_set1_ps(kS1), vs2 = _mm256_set1_ps(kS2), vs3 = _mm256_set1_ps(kS3), vs4 = _mm256_set1_ps(kS4);
+        const __m256 vc1 = _mm256_set1_ps(kC1), vc2 = _mm256_set1_ps(kC2), vc3 = _mm256_set1_ps(kC3), vc4 = _mm256_set1_ps(kC4);
+        const __m256 vone = _mm256_set1_ps(1.0f), vlim = _mm256_set1_ps(2048.0f);
+        const __m256 vabs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+        const __m256i ione = _mm256_set1_epi32(1), izero = _mm256_setzero_si256();
+        for (; c + 8 <= C; c += 8) {
+            __m256 vx = _mm256_loadu_ps(sr + c);
+            __m256 va = _mm256_loadu_ps(a_buf + c);
+            __m256 vinva = _mm256_loadu_ps(inv_buf + c);
+            __m256 ang = _mm256_mul_ps(vx, va);
+            if (_mm256_movemask_ps(_mm256_cmp_ps(_mm256_and_ps(ang, vabs), vlim, _CMP_GT_OQ)) != 0) {
+                for (int j = 0; j < 8; j++) {
+                    float s = sinf(a_buf[c + j] * sr[c + j]);
+                    dr[c + j] = sr[c + j] + (s * s) * inv_buf[c + j];
+                }
+                continue;
+            }
+            __m256 qf = _mm256_round_ps(_mm256_mul_ps(ang, v2opi), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+            __m256i qi = _mm256_cvtps_epi32(qf);
+            __m256 r = _mm256_sub_ps(ang, _mm256_mul_ps(qf, vdp1));
+            r = _mm256_sub_ps(r, _mm256_mul_ps(qf, vdp2));
+            r = _mm256_sub_ps(r, _mm256_mul_ps(qf, vdp3));
+            __m256 r2 = _mm256_mul_ps(r, r);
+            __m256 ps = _mm256_add_ps(vs3, _mm256_mul_ps(r2, vs4));
+            ps = _mm256_add_ps(vs2, _mm256_mul_ps(r2, ps));
+            ps = _mm256_add_ps(vs1, _mm256_mul_ps(r2, ps));
+            ps = _mm256_add_ps(r, _mm256_mul_ps(_mm256_mul_ps(r, r2), ps));
+            __m256 pc = _mm256_add_ps(vc3, _mm256_mul_ps(r2, vc4));
+            pc = _mm256_add_ps(vc2, _mm256_mul_ps(r2, pc));
+            pc = _mm256_add_ps(vc1, _mm256_mul_ps(r2, pc));
+            pc = _mm256_add_ps(vone, _mm256_mul_ps(r2, pc));
+            __m256 odd = _mm256_castsi256_ps(_mm256_cmpgt_epi32(_mm256_and_si256(qi, ione), izero));
+            __m256 poly = _mm256_blendv_ps(ps, pc, odd);
+            __m256 s2 = _mm256_mul_ps(poly, poly);
+            _mm256_storeu_ps(dr + c, _mm256_add_ps(vx, _mm256_mul_ps(s2, vinva)));
+        }
+#elif defined(VTTS_USE_WASM_SIMD)
+        const v128_t v2opi = wasm_f32x4_splat(k2oPi);
+        const v128_t vdp1 = wasm_f32x4_splat(kDP1), vdp2 = wasm_f32x4_splat(kDP2), vdp3 = wasm_f32x4_splat(kDP3);
+        const v128_t vs1 = wasm_f32x4_splat(kS1), vs2 = wasm_f32x4_splat(kS2), vs3 = wasm_f32x4_splat(kS3), vs4 = wasm_f32x4_splat(kS4);
+        const v128_t vc1 = wasm_f32x4_splat(kC1), vc2 = wasm_f32x4_splat(kC2), vc3 = wasm_f32x4_splat(kC3), vc4 = wasm_f32x4_splat(kC4);
+        const v128_t vone = wasm_f32x4_splat(1.0f), vlim = wasm_f32x4_splat(2048.0f);
+        const v128_t ione = wasm_i32x4_splat(1), izero = wasm_i32x4_splat(0);
+        for (; c + 4 <= C; c += 4) {
+            v128_t vx = wasm_v128_load(sr + c);
+            v128_t va = wasm_v128_load(a_buf + c);
+            v128_t vinva = wasm_v128_load(inv_buf + c);
+            v128_t ang = wasm_f32x4_mul(vx, va);
+            if (wasm_v128_any_true(wasm_f32x4_gt(wasm_f32x4_abs(ang), vlim))) {
+                for (int j = 0; j < 4; j++) {
+                    float s = sinf(a_buf[c + j] * sr[c + j]);
+                    dr[c + j] = sr[c + j] + (s * s) * inv_buf[c + j];
+                }
+                continue;
+            }
+            v128_t qf = wasm_f32x4_nearest(wasm_f32x4_mul(ang, v2opi));
+            v128_t qi = wasm_i32x4_trunc_sat_f32x4(qf);
+            v128_t r = wasm_f32x4_sub(ang, wasm_f32x4_mul(qf, vdp1));
+            r = wasm_f32x4_sub(r, wasm_f32x4_mul(qf, vdp2));
+            r = wasm_f32x4_sub(r, wasm_f32x4_mul(qf, vdp3));
+            v128_t r2 = wasm_f32x4_mul(r, r);
+            v128_t ps = wasm_f32x4_add(vs3, wasm_f32x4_mul(r2, vs4));
+            ps = wasm_f32x4_add(vs2, wasm_f32x4_mul(r2, ps));
+            ps = wasm_f32x4_add(vs1, wasm_f32x4_mul(r2, ps));
+            ps = wasm_f32x4_add(r, wasm_f32x4_mul(wasm_f32x4_mul(r, r2), ps));
+            v128_t pc = wasm_f32x4_add(vc3, wasm_f32x4_mul(r2, vc4));
+            pc = wasm_f32x4_add(vc2, wasm_f32x4_mul(r2, pc));
+            pc = wasm_f32x4_add(vc1, wasm_f32x4_mul(r2, pc));
+            pc = wasm_f32x4_add(vone, wasm_f32x4_mul(r2, pc));
+            v128_t odd = wasm_i32x4_gt(wasm_v128_and(qi, ione), izero);
+            v128_t poly = wasm_v128_bitselect(pc, ps, odd);
+            v128_t s2 = wasm_f32x4_mul(poly, poly);
+            wasm_v128_store(dr + c, wasm_f32x4_add(vx, wasm_f32x4_mul(s2, vinva)));
+        }
+#endif
+        for (; c < C; c++) {
+            float s = sinf(a_buf[c] * sr[c]);
+            dr[c] = sr[c] + (s * s) * inv_buf[c];
+        }
+    }
+
+    if (a_buf != a_stack) free(a_buf);
+    if (inv_buf != inv_stack) free(inv_buf);
+}
+
 /* ---- Optional Persistent POSIX Thread Pool (Zero External Deps) ---- */
 
 #ifdef VTTS_USE_THREADS
 
 #define VTTS_MAX_THREADS 8
+#define VTTS_POOL_SPIN   4096
 
 enum {
     JOB_LINEAR_FP32 = 0,
     JOB_LINEAR_Q8   = 1,
     JOB_LINEAR_Q4   = 2,
     JOB_CONV1D_Q8   = 3,
-    JOB_CONV1D_Q4   = 4
+    JOB_CONV1D_Q4   = 4,
+    JOB_CONV1D_FP32 = 5,
+    JOB_SNAKE_F32   = 6,
+    JOB_RANGE_FN    = 7
 };
 
 typedef struct {
     int kind;
     int split_out; /* 1 = split along out_dim when T is small */
+    int active_threads;
     const float *x;
     const float *w_f32;
     const int8_t *w_q8;
@@ -1348,6 +1747,8 @@ typedef struct {
     int dilation;
     float lrelu_slope;
     int add_to_out;
+    VttsRangeFn range_fn;
+    void *range_ctx;
 } PoolJob;
 
 static pthread_mutex_t g_pool_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -1359,18 +1760,63 @@ static int             g_inited = 0;
 static int             g_shutdown = 0;
 static unsigned int    g_gen = 0;
 static int             g_pending = 0;
+static int             g_sleepers = 0;
+static int             g_master_sleeping = 0;
 static PoolJob         g_job;
 
+static inline void cpu_spin_pause(void) {
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__aarch64__)
+    __asm__ __volatile__("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+    __asm__ __volatile__("pause" ::: "memory");
+#endif
+#endif
+}
+
+static inline void split_4row_tiles(int n, int tid, int nt, int *s0, int *s1) {
+    int n_tiles = (n + 3) / 4;
+    int a = ((n_tiles * tid) / nt) * 4;
+    int b = (tid == nt - 1) ? n : ((n_tiles * (tid + 1)) / nt) * 4;
+    if (a > n) a = n;
+    if (b > n) b = n;
+    *s0 = a;
+    *s1 = b;
+}
+
 static void run_job_slice(int tid) {
-    int nt = g_n_threads;
-    if (g_job.kind == JOB_CONV1D_Q8 || g_job.kind == JOB_CONV1D_Q4) {
+    int nt = g_job.active_threads;
+    if (tid >= nt) return;
+    if (g_job.kind == JOB_RANGE_FN) {
+        int N = g_job.T;
+        int s0 = (N * tid) / nt;
+        int s1 = (N * (tid + 1)) / nt;
+        if (s0 < s1) g_job.range_fn(s0, s1, g_job.range_ctx);
+        return;
+    }
+    if (g_job.kind == JOB_SNAKE_F32) {
         int T = g_job.T;
         int t0 = (T * tid) / nt;
         int t1 = (T * (tid + 1)) / nt;
+        if (t0 < t1) snake_f32_range(g_job.x, g_job.out, t0, t1, g_job.in_dim, g_job.scales);
+        return;
+    }
+    if (g_job.kind == JOB_CONV1D_FP32) {
+        int t0, t1;
+        split_4row_tiles(g_job.T, tid, nt, &t0, &t1);
+        if (t0 < t1) {
+            conv1d_fp32_range(g_job.x, g_job.w_f32, g_job.b, g_job.out,
+                              g_job.T, t0, t1, g_job.in_dim, g_job.out_dim, g_job.k, g_job.dilation);
+        }
+        return;
+    }
+    if (g_job.kind == JOB_CONV1D_Q8 || g_job.kind == JOB_CONV1D_Q4) {
+        int t0, t1;
+        split_4row_tiles(g_job.T, tid, nt, &t0, &t1);
         if (t0 >= t1) return;
         conv1d_fused_range(g_job.x, g_job.kind == JOB_CONV1D_Q4,
                            g_job.w_q8, g_job.scales, g_job.w_q4, g_job.scales_f16,
-                           g_job.b, g_job.out, T, t0, t1,
+                           g_job.b, g_job.out, g_job.T, t0, t1,
                            g_job.in_dim, g_job.out_dim, g_job.k, g_job.dilation,
                            g_job.lrelu_slope, g_job.add_to_out);
         return;
@@ -1378,12 +1824,10 @@ static void run_job_slice(int tid) {
 
     int t0 = 0, t1 = g_job.T, o0 = 0, o1 = g_job.out_dim;
     if (g_job.split_out) {
-        o0 = (g_job.out_dim * tid) / nt;
-        o1 = (g_job.out_dim * (tid + 1)) / nt;
+        split_4row_tiles(g_job.out_dim, tid, nt, &o0, &o1);
         if (o0 >= o1) return;
     } else {
-        t0 = (g_job.T * tid) / nt;
-        t1 = (g_job.T * (tid + 1)) / nt;
+        split_4row_tiles(g_job.T, tid, nt, &t0, &t1);
         if (t0 >= t1) return;
     }
 
@@ -1400,6 +1844,42 @@ static void *pool_worker_fn(void *arg) {
     int tid = (int)(intptr_t)arg;
     unsigned int my_gen = 0;
     for (;;) {
+#if defined(__GNUC__) || defined(__clang__)
+        int got_work = 0;
+        for (int spin = 0; spin < VTTS_POOL_SPIN; spin++) {
+            if (__atomic_load_n(&g_shutdown, __ATOMIC_ACQUIRE)) return NULL;
+            if (__atomic_load_n(&g_gen, __ATOMIC_ACQUIRE) != my_gen) {
+                got_work = 1;
+                break;
+            }
+            cpu_spin_pause();
+        }
+        if (!got_work) {
+            pthread_mutex_lock(&g_pool_mtx);
+            __atomic_fetch_add(&g_sleepers, 1, __ATOMIC_SEQ_CST);
+            while (!__atomic_load_n(&g_shutdown, __ATOMIC_ACQUIRE) &&
+                   __atomic_load_n(&g_gen, __ATOMIC_SEQ_CST) == my_gen) {
+                pthread_cond_wait(&g_pool_cv_go, &g_pool_mtx);
+            }
+            __atomic_fetch_sub(&g_sleepers, 1, __ATOMIC_SEQ_CST);
+            if (__atomic_load_n(&g_shutdown, __ATOMIC_ACQUIRE)) {
+                pthread_mutex_unlock(&g_pool_mtx);
+                return NULL;
+            }
+            pthread_mutex_unlock(&g_pool_mtx);
+        }
+        my_gen = __atomic_load_n(&g_gen, __ATOMIC_ACQUIRE);
+        if (tid < g_job.active_threads) {
+            run_job_slice(tid);
+        }
+        if (__atomic_sub_fetch(&g_pending, 1, __ATOMIC_SEQ_CST) == 0) {
+            if (__atomic_load_n(&g_master_sleeping, __ATOMIC_SEQ_CST) != 0) {
+                pthread_mutex_lock(&g_pool_mtx);
+                pthread_cond_signal(&g_pool_cv_done);
+                pthread_mutex_unlock(&g_pool_mtx);
+            }
+        }
+#else
         pthread_mutex_lock(&g_pool_mtx);
         while (!g_shutdown && g_gen == my_gen) {
             pthread_cond_wait(&g_pool_cv_go, &g_pool_mtx);
@@ -1411,20 +1891,26 @@ static void *pool_worker_fn(void *arg) {
         my_gen = g_gen;
         pthread_mutex_unlock(&g_pool_mtx);
 
-        run_job_slice(tid);
-
+        if (tid < g_job.active_threads) {
+            run_job_slice(tid);
+        }
         pthread_mutex_lock(&g_pool_mtx);
         if (--g_pending == 0) {
             pthread_cond_signal(&g_pool_cv_done);
         }
         pthread_mutex_unlock(&g_pool_mtx);
+#endif
     }
 }
 
 static void pool_shutdown_atexit(void) {
     if (!g_inited || g_n_threads <= 1) return;
     pthread_mutex_lock(&g_pool_mtx);
+#if defined(__GNUC__) || defined(__clang__)
+    __atomic_store_n(&g_shutdown, 1, __ATOMIC_SEQ_CST);
+#else
     g_shutdown = 1;
+#endif
     pthread_cond_broadcast(&g_pool_cv_go);
     pthread_mutex_unlock(&g_pool_mtx);
     for (int i = 1; i < g_n_threads; i++) {
@@ -1438,7 +1924,7 @@ static void pool_ensure_init(void) {
     if (g_inited) return;
     g_inited = 1;
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-    int nt = (ncpu >= 6) ? 6 : (ncpu >= 1 ? (int)ncpu : 4);
+    int nt = (ncpu >= 4) ? 4 : (ncpu >= 1 ? (int)ncpu : 4);
     const char *env = getenv("VTTS_THREADS");
     if (env && env[0] != '\0') {
         int v = atoi(env);
@@ -1456,28 +1942,63 @@ static void pool_ensure_init(void) {
     }
 }
 
-static void dispatch_pool_job(const PoolJob *job) {
-    pool_ensure_init();
-    size_t work = (size_t)job->T * (size_t)job->in_dim * (size_t)job->out_dim;
-    if (job->kind == JOB_CONV1D_Q8 || job->kind == JOB_CONV1D_Q4) work *= (size_t)job->k;
+static void run_single_thread(const PoolJob *job) {
+    if (job->kind == JOB_RANGE_FN) {
+        job->range_fn(0, job->T, job->range_ctx);
+    } else if (job->kind == JOB_SNAKE_F32) {
+        snake_f32_range(job->x, job->out, 0, job->T, job->in_dim, job->scales);
+    } else if (job->kind == JOB_CONV1D_FP32) {
+        conv1d_fp32_range(job->x, job->w_f32, job->b, job->out, job->T, 0, job->T,
+                          job->in_dim, job->out_dim, job->k, job->dilation);
+    } else if (job->kind == JOB_CONV1D_Q8 || job->kind == JOB_CONV1D_Q4) {
+        conv1d_fused_range(job->x, job->kind == JOB_CONV1D_Q4,
+                           job->w_q8, job->scales, job->w_q4, job->scales_f16,
+                           job->b, job->out, job->T, 0, job->T,
+                           job->in_dim, job->out_dim, job->k, job->dilation,
+                           job->lrelu_slope, job->add_to_out);
+    } else if (job->kind == JOB_LINEAR_Q8) {
+        linear_q8_range(job->x, job->w_q8, job->scales, job->b, job->out, 0, job->T, 0, job->out_dim, job->in_dim, job->out_dim);
+    } else if (job->kind == JOB_LINEAR_Q4) {
+        linear_q4_range(job->x, job->w_q4, job->scales_f16, job->b, job->out, 0, job->T, 0, job->out_dim, job->in_dim, job->out_dim);
+    } else {
+        linear_fp32_range(job->x, job->w_f32, job->b, job->out, 0, job->T, 0, job->out_dim, job->in_dim, job->out_dim);
+    }
+}
 
-    if (g_n_threads <= 1 || work < 196608u || (job->T < 16 && !job->split_out)) {
-        if (job->kind == JOB_CONV1D_Q8 || job->kind == JOB_CONV1D_Q4) {
-            conv1d_fused_range(job->x, job->kind == JOB_CONV1D_Q4,
-                               job->w_q8, job->scales, job->w_q4, job->scales_f16,
-                               job->b, job->out, job->T, 0, job->T,
-                               job->in_dim, job->out_dim, job->k, job->dilation,
-                               job->lrelu_slope, job->add_to_out);
-        } else if (job->kind == JOB_LINEAR_Q8) {
-            linear_q8_range(job->x, job->w_q8, job->scales, job->b, job->out, 0, job->T, 0, job->out_dim, job->in_dim, job->out_dim);
-        } else if (job->kind == JOB_LINEAR_Q4) {
-            linear_q4_range(job->x, job->w_q4, job->scales_f16, job->b, job->out, 0, job->T, 0, job->out_dim, job->in_dim, job->out_dim);
-        } else {
-            linear_fp32_range(job->x, job->w_f32, job->b, job->out, 0, job->T, 0, job->out_dim, job->in_dim, job->out_dim);
-        }
+static void dispatch_pool_job(PoolJob *job, int nt_req) {
+    pool_ensure_init();
+    int nt = (nt_req > 0 && nt_req < g_n_threads) ? nt_req : g_n_threads;
+    if (nt <= 1) {
+        run_single_thread(job);
         return;
     }
+    job->active_threads = nt;
 
+#if defined(__GNUC__) || defined(__clang__)
+    g_job = *job;
+    __atomic_store_n(&g_pending, g_n_threads - 1, __ATOMIC_RELEASE);
+    unsigned int next_gen = __atomic_load_n(&g_gen, __ATOMIC_RELAXED) + 1u;
+    __atomic_store_n(&g_gen, next_gen, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&g_sleepers, __ATOMIC_SEQ_CST) > 0) {
+        pthread_mutex_lock(&g_pool_mtx);
+        pthread_cond_broadcast(&g_pool_cv_go);
+        pthread_mutex_unlock(&g_pool_mtx);
+    }
+
+    run_job_slice(0);
+
+    for (int spin = 0; spin < VTTS_POOL_SPIN; spin++) {
+        if (__atomic_load_n(&g_pending, __ATOMIC_ACQUIRE) == 0) return;
+        cpu_spin_pause();
+    }
+    pthread_mutex_lock(&g_pool_mtx);
+    __atomic_store_n(&g_master_sleeping, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&g_pending, __ATOMIC_SEQ_CST) > 0) {
+        pthread_cond_wait(&g_pool_cv_done, &g_pool_mtx);
+    }
+    __atomic_store_n(&g_master_sleeping, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_pool_mtx);
+#else
     pthread_mutex_lock(&g_pool_mtx);
     g_job = *job;
     g_pending = g_n_threads - 1;
@@ -1492,6 +2013,35 @@ static void dispatch_pool_job(const PoolJob *job) {
         pthread_cond_wait(&g_pool_cv_done, &g_pool_mtx);
     }
     pthread_mutex_unlock(&g_pool_mtx);
+#endif
+}
+
+static void dispatch_compute_job(PoolJob *job) {
+    size_t work = (size_t)job->T * (size_t)job->in_dim * (size_t)job->out_dim;
+    if (job->kind == JOB_CONV1D_Q8 || job->kind == JOB_CONV1D_Q4 || job->kind == JOB_CONV1D_FP32) {
+        work *= (size_t)job->k;
+    }
+    if (work < 524288u || (job->T < 16 && !job->split_out)) {
+        run_single_thread(job);
+        return;
+    }
+    dispatch_pool_job(job, 0);
+}
+
+void vtts_parallel_for(int n_items, int min_per_thread, VttsRangeFn fn, void *ctx) {
+    if (n_items <= 0 || !fn) return;
+    if (min_per_thread < 1) min_per_thread = 1;
+    int max_nt = n_items / min_per_thread;
+    if (max_nt <= 1) {
+        fn(0, n_items, ctx);
+        return;
+    }
+    PoolJob job = {0};
+    job.kind = JOB_RANGE_FN;
+    job.T = n_items;
+    job.range_fn = fn;
+    job.range_ctx = ctx;
+    dispatch_pool_job(&job, max_nt);
 }
 
 void vtts_linear_fp32(const float *x, const float *w, const float *b, float *out,
@@ -1501,7 +2051,7 @@ void vtts_linear_fp32(const float *x, const float *w, const float *b, float *out
     job.split_out = (T < 32 && out_dim >= 64);
     job.x = x; job.w_f32 = w; job.b = b; job.out = out;
     job.T = T; job.in_dim = in_dim; job.out_dim = out_dim;
-    dispatch_pool_job(&job);
+    dispatch_compute_job(&job);
 }
 
 void vtts_linear_q8(const float *x, const int8_t *w_q8, const float *scales, const float *b,
@@ -1511,7 +2061,7 @@ void vtts_linear_q8(const float *x, const int8_t *w_q8, const float *scales, con
     job.split_out = (T < 32 && out_dim >= 64);
     job.x = x; job.w_q8 = w_q8; job.scales = scales; job.b = b; job.out = out;
     job.T = T; job.in_dim = in_dim; job.out_dim = out_dim;
-    dispatch_pool_job(&job);
+    dispatch_compute_job(&job);
 }
 
 void vtts_linear_q4(const float *x, const uint8_t *w_q4, const uint16_t *scales_f16, const float *b,
@@ -1521,7 +2071,7 @@ void vtts_linear_q4(const float *x, const uint8_t *w_q4, const uint16_t *scales_
     job.split_out = (T < 32 && out_dim >= 64);
     job.x = x; job.w_q4 = w_q4; job.scales_f16 = scales_f16; job.b = b; job.out = out;
     job.T = T; job.in_dim = in_dim; job.out_dim = out_dim;
-    dispatch_pool_job(&job);
+    dispatch_compute_job(&job);
 }
 
 void vtts_conv1d_fused_q8(const float *x, const int8_t *w_q8, const float *scales, const float *b,
@@ -1532,7 +2082,7 @@ void vtts_conv1d_fused_q8(const float *x, const int8_t *w_q8, const float *scale
     job.x = x; job.w_q8 = w_q8; job.scales = scales; job.b = b; job.out = out;
     job.T = T; job.in_dim = in_c; job.out_dim = out_c;
     job.k = k; job.dilation = dilation; job.lrelu_slope = lrelu_slope; job.add_to_out = add_to_out;
-    dispatch_pool_job(&job);
+    dispatch_compute_job(&job);
 }
 
 void vtts_conv1d_fused_q4(const float *x, const uint8_t *w_q4, const uint16_t *scales_f16, const float *b,
@@ -1543,10 +2093,38 @@ void vtts_conv1d_fused_q4(const float *x, const uint8_t *w_q4, const uint16_t *s
     job.x = x; job.w_q4 = w_q4; job.scales_f16 = scales_f16; job.b = b; job.out = out;
     job.T = T; job.in_dim = in_c; job.out_dim = out_c;
     job.k = k; job.dilation = dilation; job.lrelu_slope = lrelu_slope; job.add_to_out = add_to_out;
-    dispatch_pool_job(&job);
+    dispatch_compute_job(&job);
+}
+
+void vtts_conv1d_fp32(const float *x, const float *w, const float *b, float *out,
+                      int T, int in_c, int out_c, int k, int dilation) {
+    PoolJob job = {0};
+    job.kind = JOB_CONV1D_FP32;
+    job.x = x; job.w_f32 = w; job.b = b; job.out = out;
+    job.T = T; job.in_dim = in_c; job.out_dim = out_c;
+    job.k = k; job.dilation = dilation;
+    dispatch_compute_job(&job);
+}
+
+void vtts_snake_f32(const float *src, float *dst, int T, int C, const float *alpha) {
+    if (T <= 0 || C <= 0) return;
+    if ((size_t)T * (size_t)C < 16384u || T < 16) {
+        snake_f32_range(src, dst, 0, T, C, alpha);
+        return;
+    }
+    PoolJob job = {0};
+    job.kind = JOB_SNAKE_F32;
+    job.x = src; job.out = dst; job.scales = alpha;
+    job.T = T; job.in_dim = C;
+    dispatch_pool_job(&job, 0);
 }
 
 #else
+
+void vtts_parallel_for(int n_items, int min_per_thread, VttsRangeFn fn, void *ctx) {
+    (void)min_per_thread;
+    if (n_items > 0 && fn) fn(0, n_items, ctx);
+}
 
 void vtts_linear_fp32(const float *x, const float *w, const float *b, float *out,
                       int T, int in_dim, int out_dim) {
@@ -1573,6 +2151,15 @@ void vtts_conv1d_fused_q4(const float *x, const uint8_t *w_q4, const uint16_t *s
                           float *out, int T, int in_c, int out_c, int k, int dilation,
                           float lrelu_slope, int add_to_out) {
     conv1d_fused_range(x, 1, NULL, NULL, w_q4, scales_f16, b, out, T, 0, T, in_c, out_c, k, dilation, lrelu_slope, add_to_out);
+}
+
+void vtts_conv1d_fp32(const float *x, const float *w, const float *b, float *out,
+                      int T, int in_c, int out_c, int k, int dilation) {
+    conv1d_fp32_range(x, w, b, out, T, 0, T, in_c, out_c, k, dilation);
+}
+
+void vtts_snake_f32(const float *src, float *dst, int T, int C, const float *alpha) {
+    snake_f32_range(src, dst, 0, T, C, alpha);
 }
 
 #endif

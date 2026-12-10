@@ -6,7 +6,7 @@ Engine tổng hợp giọng nói tiếng Việt (TTS) 5 giọng đọc chạy ho
 
 - **Kích thước binary CLI (đã strip):** `~196 KB` (ARM64 NEON)
 - **Kích thước model (5 giọng đọc, 22,050 Hz):** `1.12 MB` (`Q4`) / `1.46 MB` (`Q4Q8`) / `1.71 MB` (`Q8`) / `5.80 MB` (`FP32`)
-- **Tốc độ CPU:** `~8.6x–9.8x realtime` (`RTF ~0.10–0.12`) trên ARM64 NEON (nạp model qua `mmap` mất ~1.2–3.0 ms)
+- **Tốc độ CPU:** `~10x–17x realtime` (`RTF ~0.06–0.10`, 4 luồng; `~7.8x–8.3x` ở 1 luồng) trên ARM64 NEON với `viet_tts_v8_q8` / `q4q8` (nạp model qua `mmap` mất ~1–3 ms)
 - **Nền tảng hỗ trợ:** Linux/macOS/Android (ARM64 NEON, x86-64 AVX2, scalar chuẩn) và WebAssembly (`wasm32` SIMD128)
 - **Tích hợp sẵn G2P tiếng Việt:** Chuẩn hóa UTF-8 NFC/NFD, đọc số/tiền tệ/phần trăm và tách âm tiết trực tiếp bằng C99 (không cần `espeak-ng`)
 - **Demo trực tiếp trên trình duyệt (WebAssembly):** [https://linhbhi.github.io/viet-tts-c99/](https://linhbhi.github.io/viet-tts-c99/)

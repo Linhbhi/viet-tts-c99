@@ -147,8 +147,36 @@ static void test_wav_edge_cases(void) {
     printf("[PASS] WAV writer edge-case test (44 + 16 = 60 bytes verified)\n");
 }
 
+static void test_snake_parity(void) {
+    const int T = 64, C = 53;
+    float *src = (float *)malloc((size_t)(T * C) * sizeof(float));
+    float *dst = (float *)malloc((size_t)(T * C) * sizeof(float));
+    float *alpha = (float *)malloc((size_t)C * sizeof(float));
+    for (int c = 0; c < C; c++) alpha[c] = 0.05f + 15.0f * (0.5f + 0.5f * randf());
+    for (int i = 0; i < T * C; i++) src[i] = randf() * 12.0f;
+    vtts_snake_f32(src, dst, T, C, alpha);
+    float max_diff = 0.0f;
+    for (int t = 0; t < T; t++) {
+        for (int c = 0; c < C; c++) {
+            float a = alpha[c] < 1e-4f ? 1e-4f : alpha[c];
+            float v = src[t * C + c];
+            float s = sinf(a * v);
+            float ref = v + (s * s) / a;
+            float d = fabsf(dst[t * C + c] - ref);
+            if (d > max_diff) max_diff = d;
+        }
+    }
+    free(src); free(dst); free(alpha);
+    if (max_diff > 1e-4f) {
+        fprintf(stderr, "[FAIL] Snake SIMD vs scalar mismatch: max_diff=%.2e\n", max_diff);
+        exit(1);
+    }
+    printf("[PASS] Snake SIMD parity verified: max_diff=%.2e\n", max_diff);
+}
+
 int main(void) {
     test_simd_vs_scalar();
+    test_snake_parity();
     test_loader_fuzz();
     test_wav_edge_cases();
     return 0;

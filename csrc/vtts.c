@@ -647,7 +647,7 @@ static void run_linear_tv(const float *x, const TensorView *w, const TensorView 
     }
 }
 
-/* Cache-friendly chunked im2col Conv1D (uses L1-fused parallel path for Q8/Q4) */
+/* Cache-friendly chunked im2col Conv1D (uses L1-fused parallel path for Q8/Q4/FP32) */
 static void run_conv1d_chunked(const float *x, const TensorView *w, const TensorView *b,
                                float *out, int T, int in_c, int out_c, int k, int dilation,
                                float *col_buf, int max_chunk) {
@@ -658,6 +658,10 @@ static void run_conv1d_chunked(const float *x, const TensorView *w, const Tensor
     }
     if (w->dtype == VTTS_DTYPE_INT4_G32) {
         vtts_conv1d_fused_q4(x, (const uint8_t *)w->data, w->scales_f16, bias, out, T, in_c, out_c, k, dilation, 0.0f, 0);
+        return;
+    }
+    if (w->dtype == VTTS_DTYPE_FP32) {
+        vtts_conv1d_fp32(x, (const float *)w->data, bias, out, T, in_c, out_c, k, dilation);
         return;
     }
     const int pad = (k / 2) * dilation;
@@ -925,6 +929,153 @@ static void run_wn_layer(const float *x, const FlowLayerWeights *fl, int T, int 
 }
 
 /* ---- 4. Small-Frame iSTFT (n_fft=16, hop=4) + Polyphase 4-Band PQMF Synthesis (v7) ---- */
+typedef struct {
+    const float *post;
+    int F;
+    int subbands;
+    int n_fft;
+    int hop;
+    int n_bins;
+    int ch_stride;
+    int sub_len;
+    int full_len;
+    int pad_stft;
+    const float (*cos_t)[17];
+    const float (*sin_t)[17];
+    const float *env;
+    float *ola_all;
+    float *sub_wavs;
+} IstftSubbandCtx;
+
+static void istft_subband_range(int b0, int b1, void *vctx) {
+    const IstftSubbandCtx *ctx = (const IstftSubbandCtx *)vctx;
+    const int F = ctx->F;
+    const int n_fft = ctx->n_fft;
+    const int hop = ctx->hop;
+    const int n_bins = ctx->n_bins;
+    const int row_stride = ctx->subbands * ctx->ch_stride;
+    const int sub_len = ctx->sub_len;
+    const int full_len = ctx->full_len;
+    const int pad_stft = ctx->pad_stft;
+    const float *env = ctx->env;
+
+    for (int b = b0; b < b1; b++) {
+        float *ola = ctx->ola_all + (size_t)b * (size_t)full_len;
+        memset(ola, 0, (size_t)full_len * sizeof(float));
+        int base_c = b * ctx->ch_stride;
+        for (int t = 0; t < F; t++) {
+            const float *row = ctx->post + (size_t)t * (size_t)row_stride + (size_t)base_c;
+            float re[17], im[17];
+            for (int k = 0; k < n_bins; k++) {
+                float xm = row[k];
+                if (xm < -10.0f) xm = -10.0f;
+                if (xm >   6.0f) xm =   6.0f;
+                float mag = expf(xm);
+                float phs = (float)M_PI * sinf(row[n_bins + k]);
+                re[k] = mag * cosf(phs);
+                im[k] = mag * sinf(phs);
+            }
+            float *ola_t = ola + (size_t)(t * hop);
+            for (int n = 0; n < n_fft; n++) {
+                float acc = 0.0f;
+                for (int k = 0; k < n_bins; k++) {
+                    acc += ctx->cos_t[n][k] * re[k] - ctx->sin_t[n][k] * im[k];
+                }
+                ola_t[n] += acc;
+            }
+        }
+        float *dst = ctx->sub_wavs + (size_t)b * (size_t)sub_len;
+        for (int i = 0; i < sub_len; i++) {
+            float e = env[pad_stft + i];
+            dst[i] = ola[pad_stft + i] / (e > 1e-8f ? e : 1e-8f);
+        }
+    }
+}
+
+typedef struct {
+    const float *sub_wavs;
+    int sub_len;
+    float coef[4][4][16];
+    float *pcm_out;
+} Pqmf4Ctx;
+
+static inline float clamp_pcm(float v) {
+    if (v >  1.0f) return  1.0f;
+    if (v < -1.0f) return -1.0f;
+    return v;
+}
+
+static void pqmf4_range(int q0, int q1, void *vctx) {
+    const Pqmf4Ctx *ctx = (const Pqmf4Ctx *)vctx;
+    const int sub_len = ctx->sub_len;
+    const float *sb0 = ctx->sub_wavs + (size_t)0 * (size_t)sub_len;
+    const float *sb1 = ctx->sub_wavs + (size_t)1 * (size_t)sub_len;
+    const float *sb2 = ctx->sub_wavs + (size_t)2 * (size_t)sub_len;
+    const float *sb3 = ctx->sub_wavs + (size_t)3 * (size_t)sub_len;
+    float *out = ctx->pcm_out;
+
+    int q = q0;
+    int safe_lo = (q0 < 7) ? 7 : q0;
+    if (safe_lo > q1) safe_lo = q1;
+    for (; q < safe_lo; q++) {
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+        for (int j = 0; j < 16; j++) {
+            int idx = q - 7 + j;
+            if (idx >= 0 && idx < sub_len) {
+                float s0 = sb0[idx], s1 = sb1[idx], s2 = sb2[idx], s3 = sb3[idx];
+                a0 += s0 * ctx->coef[0][0][j] + s1 * ctx->coef[0][1][j] + s2 * ctx->coef[0][2][j] + s3 * ctx->coef[0][3][j];
+                a1 += s0 * ctx->coef[1][0][j] + s1 * ctx->coef[1][1][j] + s2 * ctx->coef[1][2][j] + s3 * ctx->coef[1][3][j];
+                a2 += s0 * ctx->coef[2][0][j] + s1 * ctx->coef[2][1][j] + s2 * ctx->coef[2][2][j] + s3 * ctx->coef[2][3][j];
+                a3 += s0 * ctx->coef[3][0][j] + s1 * ctx->coef[3][1][j] + s2 * ctx->coef[3][2][j] + s3 * ctx->coef[3][3][j];
+            }
+        }
+        out[4 * q + 0] = clamp_pcm(a0);
+        out[4 * q + 1] = clamp_pcm(a1);
+        out[4 * q + 2] = clamp_pcm(a2);
+        out[4 * q + 3] = clamp_pcm(a3);
+    }
+
+    int safe_hi = sub_len - 8;
+    if (safe_hi < safe_lo) safe_hi = safe_lo;
+    if (safe_hi > q1) safe_hi = q1;
+    for (; q < safe_hi; q++) {
+        const float *p0 = sb0 + (q - 7);
+        const float *p1 = sb1 + (q - 7);
+        const float *p2 = sb2 + (q - 7);
+        const float *p3 = sb3 + (q - 7);
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+        for (int j = 0; j < 16; j++) {
+            float s0 = p0[j], s1 = p1[j], s2 = p2[j], s3 = p3[j];
+            a0 += s0 * ctx->coef[0][0][j] + s1 * ctx->coef[0][1][j] + s2 * ctx->coef[0][2][j] + s3 * ctx->coef[0][3][j];
+            a1 += s0 * ctx->coef[1][0][j] + s1 * ctx->coef[1][1][j] + s2 * ctx->coef[1][2][j] + s3 * ctx->coef[1][3][j];
+            a2 += s0 * ctx->coef[2][0][j] + s1 * ctx->coef[2][1][j] + s2 * ctx->coef[2][2][j] + s3 * ctx->coef[2][3][j];
+            a3 += s0 * ctx->coef[3][0][j] + s1 * ctx->coef[3][1][j] + s2 * ctx->coef[3][2][j] + s3 * ctx->coef[3][3][j];
+        }
+        out[4 * q + 0] = clamp_pcm(a0);
+        out[4 * q + 1] = clamp_pcm(a1);
+        out[4 * q + 2] = clamp_pcm(a2);
+        out[4 * q + 3] = clamp_pcm(a3);
+    }
+
+    for (; q < q1; q++) {
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+        for (int j = 0; j < 16; j++) {
+            int idx = q - 7 + j;
+            if (idx >= 0 && idx < sub_len) {
+                float s0 = sb0[idx], s1 = sb1[idx], s2 = sb2[idx], s3 = sb3[idx];
+                a0 += s0 * ctx->coef[0][0][j] + s1 * ctx->coef[0][1][j] + s2 * ctx->coef[0][2][j] + s3 * ctx->coef[0][3][j];
+                a1 += s0 * ctx->coef[1][0][j] + s1 * ctx->coef[1][1][j] + s2 * ctx->coef[1][2][j] + s3 * ctx->coef[1][3][j];
+                a2 += s0 * ctx->coef[2][0][j] + s1 * ctx->coef[2][1][j] + s2 * ctx->coef[2][2][j] + s3 * ctx->coef[2][3][j];
+                a3 += s0 * ctx->coef[3][0][j] + s1 * ctx->coef[3][1][j] + s2 * ctx->coef[3][2][j] + s3 * ctx->coef[3][3][j];
+            }
+        }
+        out[4 * q + 0] = clamp_pcm(a0);
+        out[4 * q + 1] = clamp_pcm(a1);
+        out[4 * q + 2] = clamp_pcm(a2);
+        out[4 * q + 3] = clamp_pcm(a3);
+    }
+}
+
 static void run_mb_istft_pqmf_v7(const float *post, int F, const float *pqmf_g,
                                  int subbands, int n_fft, int hop, int pqmf_taps,
                                  float *pcm_out) {
@@ -948,61 +1099,55 @@ static void run_mb_istft_pqmf_v7(const float *post, int F, const float *pqmf_g,
     }
 
     float *sub_wavs = (float *)malloc((size_t)subbands * (size_t)sub_len * sizeof(float));
-    float *ola = (float *)malloc((size_t)full_len * sizeof(float));
+    float *ola_all = (float *)malloc((size_t)subbands * (size_t)full_len * sizeof(float));
     float *env = (float *)malloc((size_t)full_len * sizeof(float));
-    if (!sub_wavs || !ola || !env) {
-        free(sub_wavs); free(ola); free(env);
+    if (!sub_wavs || !ola_all || !env) {
+        free(sub_wavs); free(ola_all); free(env);
         return;
     }
 
-    /* Compute window-squared envelope once (identical for all 4 subbands) */
+    /* Compute window-squared envelope once (identical for all subbands) */
     memset(env, 0, (size_t)full_len * sizeof(float));
     for (int t = 0; t < F; t++) {
         int pos = t * hop;
         for (int n = 0; n < n_fft; n++) env[pos + n] += win_sq[n];
     }
 
-    for (int b = 0; b < subbands; b++) {
-        memset(ola, 0, (size_t)full_len * sizeof(float));
-        int base_c = b * ch_stride;
-        for (int t = 0; t < F; t++) {
-            const float *row = post + (size_t)t * (size_t)(subbands * ch_stride) + (size_t)base_c;
-            float re[17], im[17];
-            for (int k = 0; k < n_bins; k++) {
-                float xm = row[k];
-                if (xm < -10.0f) xm = -10.0f;
-                if (xm >   6.0f) xm =   6.0f;
-                float mag = expf(xm);
-                float phs = (float)M_PI * sinf(row[n_bins + k]);
-                re[k] = mag * cosf(phs);
-                im[k] = mag * sinf(phs);
-            }
-            int pos = t * hop;
-            for (int n = 0; n < n_fft; n++) {
-                float acc = 0.0f;
-                for (int k = 0; k < n_bins; k++) {
-                    acc += cos_t[n][k] * re[k] - sin_t[n][k] * im[k];
-                }
-                ola[pos + n] += acc;
-            }
-        }
-        float *dst = sub_wavs + (size_t)b * (size_t)sub_len;
-        for (int i = 0; i < sub_len; i++) {
-            float e = env[pad_stft + i];
-            dst[i] = ola[pad_stft + i] / (e > 1e-8f ? e : 1e-8f);
-        }
-    }
-    free(ola);
+    IstftSubbandCtx ictx = {
+        post, F, subbands, n_fft, hop, n_bins, ch_stride, sub_len, full_len, pad_stft,
+        cos_t, sin_t, env, ola_all, sub_wavs
+    };
+    vtts_parallel_for(subbands, (F >= 256) ? 1 : subbands, istft_subband_range, &ictx);
+
+    free(ola_all);
     free(env);
 
     /* Polyphase 4-band PQMF synthesis (matches F.conv1d / correlate with pqmf_g[k], zero-insert stride=K, scale=K) */
     const int K = subbands;
     const int M1 = pqmf_taps + 1; /* 63 */
     const int pad = pqmf_taps / 2; /* 31 */
-    const int T_out = sub_len * K;
     const float fK = (float)K;
+    if (K == 4 && pqmf_taps == 62) {
+        Pqmf4Ctx pctx;
+        pctx.sub_wavs = sub_wavs;
+        pctx.sub_len = sub_len;
+        pctx.pcm_out = pcm_out;
+        for (int r = 0; r < 4; r++) {
+            for (int b = 0; b < 4; b++) {
+                const float *gk = pqmf_g + (size_t)b * (size_t)M1;
+                for (int j = 0; j < 16; j++) {
+                    int m = (3 - r) + 4 * j;
+                    pctx.coef[r][b][j] = (m < M1) ? (gk[m] * fK) : 0.0f;
+                }
+            }
+        }
+        vtts_parallel_for(sub_len, 256, pqmf4_range, &pctx);
+        free(sub_wavs);
+        return;
+    }
+
+    const int T_out = sub_len * K;
     for (int t = 0; t < T_out; t++) {
-        /* Only filter taps m where (t - pad + m) % K == 0 hit non-zero upsampled samples! */
         int rem = (pad - t) % K;
         if (rem < 0) rem += K;
         float acc = 0.0f;
@@ -1016,38 +1161,18 @@ static void run_mb_istft_pqmf_v7(const float *post, int F, const float *pqmf_g,
                 }
             }
         }
-        acc *= fK;
-        if (acc >  1.0f) acc =  1.0f;
-        if (acc < -1.0f) acc = -1.0f;
-        pcm_out[t] = acc;
+        pcm_out[t] = clamp_pcm(acc * fK);
     }
     free(sub_wavs);
 }
 
 /* ---- 4b. BigVGAN Snake Activation & v8 Forward Path (5-Speaker Dual-Rate ConvNeXt + MB-iSTFTNet) ---- */
 static void snake_inplace(float *x, int T, int C, const float *alpha) {
-    for (int t = 0; t < T; t++) {
-        float *row = x + (size_t)t * (size_t)C;
-        for (int c = 0; c < C; c++) {
-            float a = alpha[c];
-            if (a < 1e-4f) a = 1e-4f;
-            float s = sinf(a * row[c]);
-            row[c] += (s * s) / a;
-        }
-    }
+    vtts_snake_f32(x, x, T, C, alpha);
 }
 
 static void snake_copy(const float *src, float *dst, int T, int C, const float *alpha) {
-    for (int t = 0; t < T; t++) {
-        const float *sr = src + (size_t)t * (size_t)C;
-        float *dr = dst + (size_t)t * (size_t)C;
-        for (int c = 0; c < C; c++) {
-            float a = alpha[c];
-            if (a < 1e-4f) a = 1e-4f;
-            float s = sinf(a * sr[c]);
-            dr[c] = sr[c] + (s * s) / a;
-        }
-    }
+    vtts_snake_f32(src, dst, T, C, alpha);
 }
 
 static void run_convnext_block(float *x, const ConvNeXtWeights *ly, int T, int D, int K,

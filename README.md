@@ -6,7 +6,7 @@ Offline 5-speaker Vietnamese Text-to-Speech engine written in pure **C99** with 
 
 - **Stripped CLI binary:** `~196 KB` (ARM64 NEON)
 - **Model size (5 speakers, 22,050 Hz):** `1.12 MB` (`Q4`) / `1.46 MB` (`Q4Q8`) / `1.71 MB` (`Q8`) / `5.80 MB` (`FP32`)
-- **CPU speed:** `~8.6x–9.8x realtime` (`RTF ~0.10–0.12`) on ARM64 NEON (`load` ~1.2–3.0 ms via `mmap`)
+- **CPU speed:** `~10x–17x realtime` (`RTF ~0.06–0.10`, 4 threads; `~7.8x–8.3x` at 1 thread) on ARM64 NEON with `viet_tts_v8_q8` / `q4q8` (`load` ~1–3 ms via `mmap`)
 - **Targets:** Linux/macOS/Android (ARM64 NEON, x86-64 AVX2, portable scalar) and WebAssembly (`wasm32` SIMD128)
 - **Built-in Vietnamese G2P:** UTF-8 NFC/NFD normalization, number/currency/percent expansion, and syllable decomposition in C99 (no `espeak-ng`)
 - **Live Browser Demo (WebAssembly):** [https://linhbhi.github.io/viet-tts-c99/](https://linhbhi.github.io/viet-tts-c99/)

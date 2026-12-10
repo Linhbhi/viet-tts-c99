@@ -44,6 +44,14 @@ void vtts_conv1d_fused_q8(const float *x, const int8_t *w_q8, const float *scale
 void vtts_conv1d_fused_q4(const float *x, const uint8_t *w_q4, const uint16_t *scales_f16, const float *b,
                           float *out, int T, int in_c, int out_c, int k, int dilation,
                           float lrelu_slope, int add_to_out);
+void vtts_conv1d_fp32(const float *x, const float *w, const float *b, float *out,
+                      int T, int in_c, int out_c, int k, int dilation);
+
+/* Parallel SIMD Snake activation: dst[i] = src[i] + sin^2(a * src[i]) / a (src == dst allowed). */
+void vtts_snake_f32(const float *src, float *dst, int T, int C, const float *alpha);
+
+typedef void (*VttsRangeFn)(int start, int end, void *ctx);
+void vtts_parallel_for(int n_items, int min_per_thread, VttsRangeFn fn, void *ctx);
 
 /* Portable scalar reference implementations (used for SIMD parity tests). */
 void vtts_linear_fp32_scalar(const float *x, const float *w, const float *b, float *out, int T, int in_dim, int out_dim);
