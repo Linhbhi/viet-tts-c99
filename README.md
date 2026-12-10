@@ -1,0 +1,151 @@
+**English** | [Tiếng Việt](README.vi.md)
+
+# VietTTS-C99 (`v1.0.0`)
+
+Offline 5-speaker Vietnamese Text-to-Speech engine written in pure **C99** with zero external runtime dependencies beyond `libc`, `libm`, and optional POSIX `pthreads`.
+
+- **Stripped CLI binary:** `132 KB` (ARM64 NEON)
+- **Model size (5 speakers, 22,050 Hz):** `1.12 MB` (`Q4`) / `1.46 MB` (`Q4Q8`) / `1.71 MB` (`Q8`) / `5.80 MB` (`FP32`)
+- **CPU speed:** `~8.6x–9.8x realtime` (`RTF ~0.10–0.12`) on ARM64 NEON (`load` ~1.2–3.0 ms via `mmap`)
+- **Targets:** Linux/macOS/Android (ARM64 NEON, x86-64 AVX2, portable scalar) and WebAssembly (`wasm32` SIMD128)
+- **Built-in Vietnamese G2P:** UTF-8 NFC/NFD normalization, number/currency/percent expansion, and syllable decomposition in C99 (no `espeak-ng`)
+
+---
+
+## Voice Demos
+
+All samples below were synthesized locally with `./build/vtts` using `viet_tts_v8_q8.vtts` (`1.71 MB`, 22,050 Hz mono 16-bit PCM WAV).
+
+| ID | Speaker | Dialect / Voice | Sample Text | Audio |
+|---:|---|---|---|---|
+| `0` | Ngọc Lan | Northern Female | *"Tôi không biết, hôm nay trời mát mẻ và rất đẹp, nhưng tôi vẫn chưa quyết định sẽ đi đâu."* | [spk0_ngoc_lan.wav](demo/spk0_ngoc_lan.wav) |
+| `1` | Minh Anh | Northern Female | *"Xin chào tất cả mọi người! Hôm nay chúng ta sẽ cùng nhau thử nghiệm giọng nói tiếng Việt."* | [spk1_minh_anh.wav](demo/spk1_minh_anh.wav) |
+| `2` | Quang Huy | Northern Male | *"Trí tuệ nhân tạo chạy thuần bằng ngôn ngữ lập trình, không cần thư viện ngoài, nghe tự nhiên như người thật."* | [spk2_quang_huy.wav](demo/spk2_quang_huy.wav) |
+| `3` | Thu Hà | Northern Female | *"Nguyễn Hoàng Quân quyết tâm giữ gìn sức khỏe và truyền cảm hứng cho mọi người."* | [spk3_thu_ha.wav](demo/spk3_thu_ha.wav) |
+| `4` | Yến Nhi | Southern Female | *"Chào bạn, tôi là giọng miền Nam, hôm nay thời tiết thành phố rất đẹp và dễ chịu."* | [spk4_yen_nhi.wav](demo/spk4_yen_nhi.wav) |
+
+---
+
+## Pretrained Weights (`v1.0.0` Release)
+
+Model weights are hosted on [GitHub Releases (`v1.0.0`)](https://github.com/Linhbhi/viet-tts-c99/releases/tag/v1.0.0) to keep the Git repository lightweight.
+
+| File | Format | Size | Recommended Use | Download |
+|---|---|---:|---|---|
+| `viet_tts_v8_q8.vtts` | Per-channel INT8 | `1.71 MB` | Best quality/size tradeoff | [Release v1.0.0](https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_q8.vtts) |
+| `viet_tts_v8_q4q8.vtts` | Hybrid INT4/INT8 | `1.46 MB` | Smaller footprint, fast CPU inference | [Release v1.0.0](https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_q4q8.vtts) |
+| `viet_tts_v8_q4.vtts` | Group-32 INT4 | `1.12 MB` | Minimum download size (WASM / constrained storage) | [Release v1.0.0](https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_q4.vtts) |
+| `viet_tts_v8_fp32.vtts` | FP32 | `5.80 MB` | Unquantized C99 reference | [Release v1.0.0](https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_fp32.vtts) |
+| `vits_v8_ema_infer.npz` | NumPy NPZ (EMA) | `5.83 MB` | Python/NumPy inspection & re-export | [Release v1.0.0](https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/vits_v8_ema_infer.npz) |
+
+---
+
+## Quick Start
+
+### 1. Build
+
+```bash
+make          # build build/vtts (default SIMD + pthreads)
+make native   # build with -march=native
+make scalar   # build portable scalar reference build/vtts-scalar
+make wasm     # build build/vtts.js + build/vtts.wasm (requires Emscripten emcc)
+```
+
+### 2. Synthesize Speech (CLI)
+
+Download a `.vtts` file from [Releases](https://github.com/Linhbhi/viet-tts-c99/releases/tag/v1.0.0), then run:
+
+```bash
+./build/vtts viet_tts_v8_q8.vtts "Xin chào Việt Nam! Hôm nay trời mát mẻ và rất đẹp." -s 0 -o out.wav
+```
+
+CLI options:
+
+- `-s`, `--speaker <0..4>` — select speaker ID (`0`=Ngọc Lan, `1`=Minh Anh, `2`=Quang Huy, `3`=Thu Hà, `4`=Yến Nhi)
+- `-o <path>` — output 16-bit mono WAV path (default: `out.wav`, `-` to skip writing WAV)
+- `--speed <float>` — speaking speed multiplier (default: `1.0`)
+- `--space-scale <float>` — inter-syllable pause scaling (default: `0.35`)
+- `--raw-timing` — disable phrase-flow duration rounding
+- `--hpf <hz>` — optional Butterworth 2nd-order high-pass filter cutoff in Hz (default: `0`, disabled)
+- `--raw <path>` — dump raw `float32` PCM samples
+
+### 3. Run Verification Tests
+
+```bash
+make test
+```
+
+Runs 6 verification stages: G2P parity (34 Vietnamese test cases across Python and C99), UBSan SIMD/scalar/loader-fuzz/WAV kernel tests, and end-to-end numerical parity + speed benchmarks.
+
+---
+
+## Embedding via C API
+
+Public header: [`csrc/vtts.h`](csrc/vtts.h)
+
+```c
+#include "vtts.h"
+#include <stdlib.h>
+
+int main(void) {
+    VttsModel *m = vtts_load_file("viet_tts_v8_q8.vtts");
+    if (!m) return 1;
+
+    vtts_set_speaker(m, 0);
+
+    float *pcm = NULL;
+    int n_samples = 0;
+    if (vtts_synthesize_text(m, "Xin chào các bạn!", 1.0f, &pcm, &n_samples) == 0) {
+        VttsInfo info = vtts_get_info(m);
+        vtts_write_wav("out.wav", pcm, n_samples, (int)info.sample_rate);
+        free(pcm);
+    }
+
+    vtts_free(m);
+    return 0;
+}
+```
+
+For WebAssembly or embedded buffers, use `vtts_load_buffer(data, size)` and see [`wasm/vtts_wasm.c`](wasm/vtts_wasm.c) / [`wasm/index.html`](wasm/index.html).
+
+---
+
+## Architecture
+
+1. **Frontend ([`csrc/g2p_vi.c`](csrc/g2p_vi.c)):** Pure C99 UTF-8 NFC/NFD Vietnamese text normalizer (integers up to 12 digits, decimals, `%`, `đ`) and phonemic syllable parser (`Onset + Medial + Nucleus + Coda + Tone`) with fused rounded nuclei (`oa, oă, oe, uâ, uê, uy, uyê, uơ`).
+2. **Acoustic & Duration Backbone ([`python/model_v8.py`](python/model_v8.py)):** Token-context ConvNeXt (`3` blocks, `k=5`, `D=128`) → depthwise-separable duration head → length regulator with 4-channel intra-phoneme phase → frame-rate ConvNeXt (`5` blocks, `k=7`, `D=128`) → `192`-ch latent `z_hat` (`~1.45M` total parameters, no flow or transformer self-attention at inference).
+3. **Vocoder & PQMF Synthesis:** Speaker-conditioned MB-iSTFTNet with BigVGAN `Snake1d` activations, 2 upsampling stages (`[4, 4]`), 4-band iSTFT (`n_fft=16`, `hop=4`), and a 62-tap Kaiser PQMF synthesis filterbank producing `22,050 Hz` audio.
+4. **C99 Runtime ([`csrc/ops.c`](csrc/ops.c), [`csrc/vtts.c`](csrc/vtts.c), [`csrc/istft.c`](csrc/istft.c)):** Memory-mapped `.vtts` loader (`64`-byte aligned tensors, LayerNorm and LayerScale folded at export), static workspace allocation, Radix-2 iSTFT, and 5 SIMD backends (`arm64-neon-sdot`, `arm64-neon-i8`, `x86_64-avx2-i8`, `wasm-simd128-i8`, `portable-scalar`).
+
+---
+
+## Repository Layout
+
+```text
+viet-tts-c99/
+├── csrc/         # Pure C99 inference engine, G2P, SIMD kernels, iSTFT, CLI
+├── wasm/         # WebAssembly bindings and browser offline demo
+├── python/       # PyTorch model, distillation training, NumPy reference, .vtts exporter
+├── piper_vits/   # Upstream VITS/Piper PyTorch training modules (MIT)
+├── tests/        # G2P parity, UBSan kernel/fuzz tests, E2E numerical parity suite
+├── demo/         # 5-speaker C99 Q8 sample WAV outputs
+├── docs/         # Architecture & distillation notes
+├── scripts/      # Colab environment helper script
+├── Makefile
+└── LICENSE
+```
+
+---
+
+## License & Credits
+
+- **License:** Released under the [MIT License](LICENSE).
+- **Teacher Model:** Distilled from [`CakeByVPBank/piper-pgl-v4-vi_VN-version39_epoch39`](https://huggingface.co/CakeByVPBank/piper-pgl-v4-vi_VN-version39_epoch39) (257-hour 5-speaker Vietnamese Piper VITS checkpoint, **MIT License**).
+- **Training Text Prompts:** [`doof-ferb/infore1_25hours`](https://huggingface.co/datasets/doof-ferb/infore1_25hours) (**CC-BY-4.0**).
+- **Upstream Training Modules:** [`piper_vits/`](piper_vits) adapts VITS/Piper PyTorch training utilities from [`rhasspy/piper`](https://github.com/rhasspy/piper) and [`jaywalnut310/vits`](https://github.com/jaywalnut310/vits) (**MIT License**).
+- **Research References:**
+  - *sanoTTS* (arXiv:2608.21378) — distillation pipeline and edge quantization methodology (independent clean-room implementation).
+  - *MB-iSTFT-VITS* (Kawamura et al., ICASSP 2023) — multiband iSTFT + PQMF vocoder design.
+  - *BigVGAN* (Lee et al., ICLR 2023) — periodic Snake activations.
+  - *Vocos* (Siuzdak, ICLR 2024) — ConvNeXt + iSTFT synthesis paradigm.
+  - *VITS2* (Kong et al., Interspeech 2023) — duration and acoustic modeling refinements.

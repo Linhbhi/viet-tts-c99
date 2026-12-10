@@ -1,0 +1,36 @@
+# Build & compiled artifacts
+build/
+*.o
+*.a
+*.so
+*.dylib
+*.wasm
+vtts.js
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Model weights, checkpoints & local training outputs (distributed via GitHub Releases)
+*.vtts
+*.npz
+*.pt
+*.pth
+*.onnx
+*.onnx.json
+*.f32
+outputs_v8/
+teacher_samples/
+kaggle_job*/
+colab_job*/
+
+# Loose audio files (keep curated demo WAVs)
+*.wav
+!demo/*.wav
+
+# Editor / OS
+.DS_Store
+*.swp
+.vscode/
