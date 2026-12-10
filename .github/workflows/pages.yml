@@ -1,0 +1,60 @@
+name: Deploy WASM Demo to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "csrc/**"
+      - "wasm/**"
+      - "Makefile"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: "3.1.64"
+
+      - name: Build WASM SIMD128 module
+        run: make wasm
+
+      - name: Stage GitHub Pages site + Release v1.0.0 weights
+        run: |
+          mkdir -p _site/models
+          cp wasm/index.html _site/index.html
+          cp build/vtts.js _site/vtts.js
+          cp build/vtts.wasm _site/vtts.wasm
+          curl -fL -o _site/models/viet_tts_v8_q4q8.vtts \
+            https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_q4q8.vtts
+          curl -fL -o _site/models/viet_tts_v8_q8.vtts \
+            https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_q8.vtts
+          curl -fL -o _site/models/viet_tts_v8_q4.vtts \
+            https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_q4.vtts
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,60 +1,375 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VietTTS-C99 (WebAssembly Offline Demo)</title>
+  <title>VietTTS-C99 — Pure C99 Offline Vietnamese TTS (WebAssembly)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; background: #0f1115; color: #eceef2; }
-    textarea { width: 100%; height: 110px; padding: 12px; font-size: 16px; border-radius: 8px; border: 1px solid #2b313d; background: #171a21; color: #fff; box-sizing: border-box; }
-    .row { display: flex; gap: 12px; align-items: center; margin: 14px 0; flex-wrap: wrap; }
-    button { background: #3b82f6; color: #fff; border: none; padding: 10px 18px; border-radius: 8px; font-weight: 600; cursor: pointer; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    #status { font-family: monospace; font-size: 13px; color: #9ca3af; }
+    :root {
+      --bg: #f5f0e6;
+      --surface: #fbf8f2;
+      --surface-alt: #ede5d6;
+      --ink: #1e1b16;
+      --muted: #655d52;
+      --line: #d9cfbe;
+      --accent: #b8442a;
+      --accent-hover: #99351e;
+      --ok: #2e6b4e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px 18px 56px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
+      line-height: 1.5;
+    }
+    .wrap { max-width: 780px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 16px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 16px;
+      margin-bottom: 24px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .tag {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--surface-alt);
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+    }
+    .subtitle {
+      margin: 0 0 22px;
+      color: var(--muted);
+      font-size: 15px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    select, input[type="number"], textarea {
+      font-family: inherit;
+      font-size: 14px;
+      color: var(--ink);
+      background: #fffdf9;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 9px 11px;
+    }
+    textarea {
+      width: 100%;
+      min-height: 108px;
+      resize: vertical;
+      font-size: 16px;
+      line-height: 1.5;
+    }
+    .presets {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 12px 0 16px;
+    }
+    .preset-btn {
+      background: var(--surface-alt);
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .preset-btn:hover { background: #e4dac7; }
+    .actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #fffaf3;
+      border: none;
+      border-radius: 8px;
+      padding: 11px 20px;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.secondary {
+      background: transparent;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .file-wrap {
+      margin-left: auto;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .file-wrap input { font-size: 12px; max-width: 190px; }
+    .status {
+      margin-top: 14px;
+      padding: 10px 12px;
+      background: var(--surface-alt);
+      border-radius: 8px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .status.ok { color: var(--ok); }
+    canvas#wave {
+      width: 100%;
+      height: 64px;
+      margin-top: 14px;
+      display: block;
+      background: #efe8d9;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+    }
+    audio { width: 100%; margin-top: 12px; }
+    footer {
+      margin-top: 22px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
-  <h1>VietTTS-C99 (WASM Offline)</h1>
-  <p>100% offline trên trình duyệt — C99 thuần biên dịch sang WebAssembly, không server, không ONNX Runtime.</p>
-  <div class="row">
-    <input type="file" id="modelFile" accept=".vtts,.bin" />
-    <label>Tốc độ: <input type="number" id="speed" value="1.0" step="0.1" min="0.5" max="2.0" style="width:64px" /></label>
-    <button id="speakBtn" disabled>Đọc ngay</button>
+  <div class="wrap">
+    <header>
+      <h1>VietTTS-C99</h1>
+      <span class="tag">v1.0.0 · Pure C99 → WebAssembly · 0 Server</span>
+    </header>
+    <p class="subtitle">
+      5-speaker offline Vietnamese Text-to-Speech compiled directly from C99 (<code>libc</code> + <code>libm</code>) to WebAssembly SIMD128. Weights are cached locally in your browser.
+    </p>
+
+    <div class="card">
+      <div class="grid">
+        <label class="field">
+          Speaker
+          <select id="speaker">
+            <option value="0">0 · Ngọc Lan (North F)</option>
+            <option value="1">1 · Minh Anh (North F)</option>
+            <option value="2">2 · Quang Huy (North M)</option>
+            <option value="3">3 · Thu Hà (North F)</option>
+            <option value="4">4 · Yến Nhi (South F)</option>
+          </select>
+        </label>
+
+        <label class="field">
+          Model Preset
+          <select id="modelSelect">
+            <option value="models/viet_tts_v8_q4q8.vtts" selected>Q4Q8 Hybrid (1.46 MB)</option>
+            <option value="models/viet_tts_v8_q8.vtts">Q8 INT8 (1.71 MB)</option>
+            <option value="models/viet_tts_v8_q4.vtts">Q4 Compact (1.12 MB)</option>
+          </select>
+        </label>
+
+        <label class="field">
+          Speed
+          <input type="number" id="speed" value="1.0" step="0.05" min="0.6" max="1.6" />
+        </label>
+      </div>
+
+      <textarea id="text">Xin chào các bạn! Đây là mô hình tổng hợp giọng nói tiếng Việt chạy hoàn toàn trên trình duyệt bằng WebAssembly và C99 thuần.</textarea>
+
+      <div class="presets">
+        <button class="preset-btn" data-spk="0" data-text="Tôi không biết, hôm nay trời mát mẻ và rất đẹp, nhưng tôi vẫn chưa quyết định sẽ đi đâu.">North F (Ngọc Lan)</button>
+        <button class="preset-btn" data-spk="2" data-text="Trí tuệ nhân tạo chạy thuần bằng ngôn ngữ lập trình C99, không cần thư viện ngoài.">North M (Quang Huy)</button>
+        <button class="preset-btn" data-spk="4" data-text="Chào bạn, tôi là giọng miền Nam, hôm nay thời tiết thành phố rất đẹp và dễ chịu.">South F (Yến Nhi)</button>
+        <button class="preset-btn" data-spk="3" data-text="Giá sản phẩm hôm nay là 150000đ, giảm 25% đến hết ngày 10 tháng 12 năm 2026.">Numbers &amp; %</button>
+      </div>
+
+      <div class="actions">
+        <button id="speakBtn" class="primary" disabled>Synthesize &amp; Play</button>
+        <button id="dlBtn" class="secondary" disabled>Download WAV</button>
+        <label class="file-wrap">
+          Or local <code>.vtts</code>: <input type="file" id="modelFile" accept=".vtts,.bin" />
+        </label>
+      </div>
+
+      <div id="status" class="status">Initializing WebAssembly module...</div>
+      <canvas id="wave" width="740" height="64"></canvas>
+      <audio id="player" controls hidden></audio>
+    </div>
+
+    <footer>
+      <span>MIT License · Teacher: CakeByVPBank (MIT)</span>
+      <span><a href="https://github.com/Linhbhi/viet-tts-c99" target="_blank" rel="noopener">GitHub Repository</a> · <a href="https://github.com/Linhbhi/viet-tts-c99/releases/tag/v1.0.0" target="_blank" rel="noopener">Releases v1.0.0</a></span>
+    </footer>
   </div>
-  <textarea id="text">Xin chào Việt Nam! Hôm nay trời đẹp quá, giá 250000đ giảm 15%.</textarea>
-  <p id="status">Chưa nạp file model .vtts</p>
+
   <script src="vtts.js"></script>
   <script>
     let ModuleRef = null;
+    let lastWavBlob = null;
+    let lastAudioUrl = null;
     const statusEl = document.getElementById("status");
     const speakBtn = document.getElementById("speakBtn");
+    const dlBtn = document.getElementById("dlBtn");
+    const modelSelect = document.getElementById("modelSelect");
+    const speakerSelect = document.getElementById("speaker");
+    const player = document.getElementById("player");
+    const canvas = document.getElementById("wave");
+    const ctx2d = canvas.getContext("2d");
 
-    createVttsModule().then((mod) => {
-      ModuleRef = mod;
-      statusEl.textContent = "WASM sẵn sàng. Hãy chọn file model .vtts để nạp.";
-    });
+    function setStatus(msg, ok = false) {
+      statusEl.textContent = msg;
+      statusEl.className = ok ? "status ok" : "status";
+    }
 
-    document.getElementById("modelFile").addEventListener("change", async (e) => {
-      const file = e.target.files[0];
-      if (!file || !ModuleRef) return;
-      const bytes = new Uint8Array(await file.arrayBuffer());
+    function encodeWav(samples, sampleRate) {
+      const buf = new ArrayBuffer(44 + samples.length * 2);
+      const v = new DataView(buf);
+      const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+      writeStr(0, "RIFF");
+      v.setUint32(4, 36 + samples.length * 2, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      v.setUint32(16, 16, true);
+      v.setUint16(20, 1, true);
+      v.setUint16(22, 1, true);
+      v.setUint32(24, sampleRate, true);
+      v.setUint32(28, sampleRate * 2, true);
+      v.setUint16(32, 2, true);
+      v.setUint16(34, 16, true);
+      writeStr(36, "data");
+      v.setUint32(40, samples.length * 2, true);
+      for (let i = 0; i < samples.length; i++) {
+        const s = Math.max(-1, Math.min(1, samples[i]));
+        v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      }
+      return new Blob([buf], { type: "audio/wav" });
+    }
+
+    function drawWaveform(pcm) {
+      const w = canvas.width, h = canvas.height;
+      ctx2d.fillStyle = "#efe8d9";
+      ctx2d.fillRect(0, 0, w, h);
+      ctx2d.fillStyle = "#b8442a";
+      const step = Math.max(1, Math.floor(pcm.length / w));
+      for (let x = 0; x < w; x++) {
+        let peak = 0;
+        const start = x * step;
+        const end = Math.min(pcm.length, start + step);
+        for (let i = start; i < end; i++) {
+          const a = Math.abs(pcm[i]);
+          if (a > peak) peak = a;
+        }
+        const bh = Math.max(2, peak * (h - 10));
+        ctx2d.fillRect(x, (h - bh) / 2, 1, bh);
+      }
+    }
+
+    function loadBytesIntoWasm(bytes, label) {
       const ptr = ModuleRef._vtts_wasm_alloc(bytes.length);
       ModuleRef.HEAPU8.set(bytes, ptr);
       const t0 = performance.now();
       const rc = ModuleRef._vtts_wasm_init(ptr, bytes.length);
       const ms = (performance.now() - t0).toFixed(1);
       if (rc !== 0) {
-        statusEl.textContent = "Lỗi nạp model .vtts!";
+        setStatus(`Failed to load model: ${label}`);
         return;
       }
+      ModuleRef._vtts_wasm_set_speaker(parseInt(speakerSelect.value, 10) || 0);
       speakBtn.disabled = false;
-      statusEl.textContent = `Đã nạp ${file.name} (${(bytes.length / 1e6).toFixed(2)} MB) trong ${ms} ms @ ${ModuleRef._vtts_wasm_sample_rate()} Hz.`;
+      setStatus(`Loaded ${label} (${(bytes.length / 1e6).toFixed(2)} MB) in ${ms} ms @ ${ModuleRef._vtts_wasm_sample_rate()} Hz`, true);
+    }
+
+    async function fetchModel(url) {
+      speakBtn.disabled = true;
+      setStatus(`Fetching ${url}...`);
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        loadBytesIntoWasm(bytes, url.split("/").pop());
+      } catch (err) {
+        setStatus(`Could not auto-fetch preset (${err.message}). Pick a local .vtts file instead.`);
+      }
+    }
+
+    createVttsModule().then((mod) => {
+      ModuleRef = mod;
+      fetchModel(modelSelect.value);
+    });
+
+    modelSelect.addEventListener("change", () => {
+      if (ModuleRef) fetchModel(modelSelect.value);
+    });
+
+    document.getElementById("modelFile").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file || !ModuleRef) return;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      loadBytesIntoWasm(bytes, file.name);
+    });
+
+    document.querySelectorAll(".preset-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.getElementById("text").value = btn.dataset.text;
+        speakerSelect.value = btn.dataset.spk;
+      });
     });
 
     speakBtn.addEventListener("click", () => {
       if (!ModuleRef) return;
-      const text = document.getElementById("text").value;
+      const text = document.getElementById("text").value.trim();
+      if (!text) return;
       const speed = parseFloat(document.getElementById("speed").value) || 1.0;
+      const spk = parseInt(speakerSelect.value, 10) || 0;
+      ModuleRef._vtts_wasm_set_speaker(spk);
+
       const enc = new TextEncoder().encode(text + "\0");
       const textPtr = ModuleRef._vtts_wasm_alloc(enc.length);
       ModuleRef.HEAPU8.set(enc, textPtr);
@@ -65,23 +380,32 @@
       ModuleRef._vtts_wasm_free(textPtr);
 
       if (nSamples <= 0) {
-        statusEl.textContent = "Tổng hợp thất bại.";
+        setStatus("Synthesis failed.");
         return;
       }
       const sr = ModuleRef._vtts_wasm_sample_rate();
       const pcmPtr = ModuleRef._vtts_wasm_pcm_ptr();
       const pcm = new Float32Array(ModuleRef.HEAPF32.buffer, pcmPtr, nSamples).slice();
-      const dur = (nSamples / sr).toFixed(2);
-      const rtf = ((parseFloat(ms) / 1000) / (nSamples / sr)).toFixed(4);
-      statusEl.textContent = `Tổng hợp ${dur}s audio trong ${ms} ms (RTF=${rtf}).`;
+      const dur = nSamples / sr;
+      const rtf = (parseFloat(ms) / 1000) / dur;
+      setStatus(`Speaker ${spk} | ${dur.toFixed(2)}s audio in ${ms} ms | RTF=${rtf.toFixed(4)} (${(1 / rtf).toFixed(1)}x realtime)`, true);
 
-      const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: sr });
-      const audioBuf = ctx.createBuffer(1, nSamples, sr);
-      audioBuf.copyToChannel(pcm, 0);
-      const src = ctx.createBufferSource();
-      src.buffer = audioBuf;
-      src.connect(ctx.destination);
-      src.start();
+      drawWaveform(pcm);
+      lastWavBlob = encodeWav(pcm, sr);
+      if (lastAudioUrl) URL.revokeObjectURL(lastAudioUrl);
+      lastAudioUrl = URL.createObjectURL(lastWavBlob);
+      player.src = lastAudioUrl;
+      player.hidden = false;
+      player.play().catch(() => {});
+      dlBtn.disabled = false;
+    });
+
+    dlBtn.addEventListener("click", () => {
+      if (!lastWavBlob) return;
+      const a = document.createElement("a");
+      a.href = lastAudioUrl;
+      a.download = `viet_tts_spk${speakerSelect.value}.wav`;
+      a.click();
     });
   </script>
 </body>

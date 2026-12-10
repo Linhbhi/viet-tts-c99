@@ -51,7 +51,7 @@ wasm: | $(BUILD_DIR)
 		$(CORE_SRCS) wasm/vtts_wasm.c \
 		-s MODULARIZE=1 -s EXPORT_NAME=createVttsModule \
 		-s ALLOW_MEMORY_GROWTH=1 \
-		-s EXPORTED_FUNCTIONS='["_vtts_wasm_alloc","_vtts_wasm_free","_vtts_wasm_init","_vtts_wasm_sample_rate","_vtts_wasm_synthesize","_vtts_wasm_pcm_ptr"]' \
+		-s EXPORTED_FUNCTIONS='["_vtts_wasm_alloc","_vtts_wasm_free","_vtts_wasm_init","_vtts_wasm_set_speaker","_vtts_wasm_sample_rate","_vtts_wasm_synthesize","_vtts_wasm_pcm_ptr"]' \
 		-s EXPORTED_RUNTIME_METHODS='["HEAPU8","HEAPF32"]' \
 		-o $(BUILD_DIR)/vtts.js
 

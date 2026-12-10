@@ -40,6 +40,12 @@ VTTS_EXPORT int vtts_wasm_init(uint8_t *buf, size_t size) {
     return 0;
 }
 
+VTTS_EXPORT void vtts_wasm_set_speaker(int speaker_id) {
+    if (g_model) {
+        vtts_set_speaker(g_model, speaker_id);
+    }
+}
+
 VTTS_EXPORT int vtts_wasm_sample_rate(void) {
     if (!g_model) return 0;
     return (int)vtts_get_info(g_model).sample_rate;
