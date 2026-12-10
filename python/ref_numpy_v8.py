@@ -85,12 +85,35 @@ def load_vtts_v8_binary(path: str | Path) -> tuple[dict[str, Any], dict[str, np.
     return meta, tensors
 
 
+def apply_punctuation_pauses(
+    token_ids: list[int],
+    w_int: np.ndarray,
+    lscale: float,
+) -> np.ndarray:
+    """Enforce natural comma (~230 ms) and period (~440 ms) pauses when natural_flow is enabled."""
+    out = w_int.copy()
+    L = len(token_ids)
+    for i, tid in enumerate(token_ids):
+        if tid not in (4, 5):  # VTTS_TOK_COMMA=4, VTTS_TOK_PERIOD=5
+            continue
+        if i > 0 and token_ids[i - 1] in (4, 5):
+            out[i] = 1
+            continue
+        has_more_speech = any(nt not in (0, 2, 4, 5) for nt in token_ids[i + 1 :])
+        base = (38.0 if tid == 5 else 20.0) if has_more_speech else 6.0
+        target = max(1, int(math.floor(base * lscale + 0.5)))
+        if out[i] < target:
+            out[i] = min(128, target)
+    return out
+
+
 def forward_v8_numpy(
     meta: dict[str, Any],
     tensors: dict[str, np.ndarray],
     token_ids: list[int],
     speaker_id: int = 0,
     speed: float = 1.0,
+    natural_flow: bool = False,
 ) -> np.ndarray:
     ids = np.asarray(token_ids, dtype=np.int64)
     L = len(ids)
@@ -121,6 +144,8 @@ def forward_v8_numpy(
     lscale = float(meta["length_scale"]) / max(0.25, speed)
     wf = np.exp(np.clip(logw, -6.0, 5.0)) * lscale
     w_int = np.clip(np.floor(wf + 0.5).astype(np.int32), 1, 128)
+    if natural_flow:
+        w_int = apply_punctuation_pauses(token_ids, w_int, lscale)
     T = int(np.sum(w_int))
 
     # 3. Length Regulator + Intra-Phoneme Phase [pos, 1-pos, sin(pi*pos), cos(pi*pos)]

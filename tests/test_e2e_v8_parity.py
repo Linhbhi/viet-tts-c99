@@ -58,7 +58,7 @@ def main() -> None:
         meta_f, tensors_f = load_vtts_v8_binary(p_fp32)
         ids = text_to_ids_v7(text, add_blank=False)
         for spk in (0, 2, 4):
-            py_f = forward_v8_numpy(meta_f, tensors_f, ids, speaker_id=spk)
+            py_f = forward_v8_numpy(meta_f, tensors_f, ids, speaker_id=spk, natural_flow=True)
             c_f = run_bin(bin_simd, p_fp32, f"{tier}_fp32_s{spk}", text, speaker=spk)
             md, s = snr_db(py_f, c_f)
             assert md < 1e-4 and s > 85.0, f"v8-{tier} spk={spk} FP32 parity failed: md={md}, snr={s}"

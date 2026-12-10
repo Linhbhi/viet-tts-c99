@@ -153,7 +153,7 @@ def main() -> None:
         # 1. Exact bit-parity check C99 FP32 vs NumPy FP32 across speakers 0 and 4!
         meta, tensors = load_vtts_v9_binary(paths["fp32"])
         for sid in (0, 2, 4):
-            y_np = forward_v9_numpy(meta, tensors, ids, speaker_id=sid, speed=1.0)
+            y_np = forward_v9_numpy(meta, tensors, ids, speaker_id=sid, speed=1.0, natural_flow=True)
             raw_f32 = td_p / f"c99_fp32_s{sid}.f32"
             wav_p = td_p / f"c99_fp32_s{sid}.wav"
             subprocess.run(

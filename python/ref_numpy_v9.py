@@ -15,7 +15,7 @@ from export_bin_v9 import VTTS_VERSION_9
 from ref_numpy_v2 import _conv1d_dw_dilated, _layernorm_affine, _linear
 from ref_numpy_v5 import _conv1d_im2col, _convt1d_scatter, _gelu_exact
 from ref_numpy_v7 import _istft_small_np, _pqmf_synthesis_np
-from ref_numpy_v8 import _convnext_np, _snake_np
+from ref_numpy_v8 import _convnext_np, _snake_np, apply_punctuation_pauses
 
 
 def _sinusoidal_pe_np(L: int, D: int) -> np.ndarray:
@@ -140,6 +140,7 @@ def forward_v9_numpy(
     token_ids: list[int],
     speaker_id: int = 0,
     speed: float = 1.0,
+    natural_flow: bool = False,
 ) -> np.ndarray:
     L = len(token_ids)
     D = meta["d_acoustic"]
@@ -165,6 +166,8 @@ def forward_v9_numpy(
     lscale = meta["length_scale"] / max(0.25, float(speed))
     wf = np.exp(np.clip(logw, -6.0, 5.0)) * lscale
     w_int = np.clip(np.floor(wf + 0.5).astype(np.int32), 1, 128)
+    if natural_flow:
+        w_int = apply_punctuation_pauses(token_ids, w_int, lscale)
     T = int(np.sum(w_int))
 
     # 3. Length regulator + 4-ch phase

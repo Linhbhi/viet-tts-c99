@@ -1268,6 +1268,30 @@ static int synthesize_ids_v8(const VttsModel *m,
         if (lw >  5.0f) lw =  5.0f;
         int d = (int)floorf(expf(lw) * lscale + 0.5f);
         if (d < 1) d = 1;
+        if (m->natural_flow) {
+            int32_t tid = token_ids[i];
+            if (tid == VTTS_TOK_COMMA || tid == VTTS_TOK_PERIOD) {
+                int is_repeat = (i > 0 && (token_ids[i - 1] == VTTS_TOK_COMMA || token_ids[i - 1] == VTTS_TOK_PERIOD));
+                if (is_repeat) {
+                    d = 1;
+                } else {
+                    int has_more_speech = 0;
+                    for (int j = i + 1; j < L; j++) {
+                        int32_t nt = token_ids[j];
+                        if (nt != VTTS_TOK_COMMA && nt != VTTS_TOK_PERIOD &&
+                            nt != VTTS_TOK_EOS && nt != VTTS_TOK_PAD) {
+                            has_more_speech = 1;
+                            break;
+                        }
+                    }
+                    int target = has_more_speech
+                        ? (int)floorf(((tid == VTTS_TOK_PERIOD) ? 38.0f : 20.0f) * lscale + 0.5f)
+                        : (int)floorf(6.0f * lscale + 0.5f);
+                    if (target < 1) target = 1;
+                    if (d < target) d = target;
+                }
+            }
+        }
         if (d > 128) d = 128;
         w_int[i] = d;
         T += d;
