@@ -6,7 +6,7 @@ Offline 5-speaker Vietnamese Text-to-Speech engine written in pure **C99** with 
 
 - **Stripped CLI binary:** `~196 KB` (ARM64 NEON)
 - **Model size (5 speakers, 22,050 Hz):** `1.12 MB` (`Q4`) / `1.46 MB` (`Q4Q8`) / `1.71 MB` (`Q8`) / `5.80 MB` (`FP32`)
-- **CPU speed:** `~10x–17x realtime` (`RTF ~0.06–0.10`, 4 threads; `~7.8x–8.3x` at 1 thread) on ARM64 NEON with `viet_tts_v8_q8` / `q4q8` (`load` ~1–3 ms via `mmap`)
+- **CPU speed (4 threads):** `~14.6x–17.9x realtime` (`RTF ~0.056–0.069`) with `viet_tts_v8_q8` (`~15.5x–15.8x` with `q4q8`) — measured on a budget **OPPO A15s** (8× ARM Cortex-A53 @ 2.3/1.8 GHz, ARMv8.0-A without `sdot`, `load` ~1–3 ms via `mmap`)
 - **Targets:** Linux/macOS/Android (ARM64 NEON, x86-64 AVX2, portable scalar) and WebAssembly (`wasm32` SIMD128)
 - **Built-in Vietnamese G2P:** UTF-8 NFC/NFD normalization, number/currency/percent expansion, and syllable decomposition in C99 (no `espeak-ng`)
 - **Live Browser Demo (WebAssembly):** [https://linhbhi.github.io/viet-tts-c99/](https://linhbhi.github.io/viet-tts-c99/)
@@ -42,6 +42,26 @@ Model weights are hosted on [GitHub Releases (`v1.0.0`)](https://github.com/Linh
 | `viet_tts_v8_q4.vtts` | Group-32 INT4 | `1.12 MB` | Minimum download size (WASM / constrained storage) | [Release v1.0.0](https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_q4.vtts) |
 | `viet_tts_v8_fp32.vtts` | FP32 | `5.80 MB` | Unquantized C99 reference | [Release v1.0.0](https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_fp32.vtts) |
 | `vits_v8_ema_infer.npz` | NumPy NPZ (EMA) | `5.83 MB` | Python/NumPy inspection & re-export | [Release v1.0.0](https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/vits_v8_ema_infer.npz) |
+
+---
+
+## Benchmark
+
+All numbers below were measured directly on a low-end **OPPO A15s** smartphone (`linux` PRoot on Android):
+
+- **Device:** OPPO A15s (budget device, 4 GB RAM / `3.7 GiB` usable)
+- **CPU:** 8× ARM Cortex-A53 (`0xd03`, ARMv8.0-A: 4× up to `2.30 GHz` + 4× up to `1.80 GHz`)
+- **SIMD Backend:** `arm64-neon-i8` (`asimd` only — **no** ARMv8.2 `asimddp` / `sdot` hardware instruction)
+- **Test Prompt (`~4.2s` audio @ 22,050 Hz):** `"Xin chào, tôi là hệ thống tổng hợp tiếng nói tiếng Việt chạy hoàn toàn trên CPU bằng ngôn ngữ C."`
+
+| Model File | Format | Size | 1 Thread (`VTTS_THREADS=1`) | 4 Threads (Default) | 4-Thread RTF | 4-Thread Speed |
+|---|---|---:|---:|---:|---:|---:|
+| `viet_tts_v8_q8.vtts` | Per-channel INT8 | `1.71 MB` | `456–500 ms` (`8.4x–9.2x`) | `236–289 ms` | `0.056–0.069` | **`14.6x–17.9x realtime`** |
+| `viet_tts_v8_q4q8.vtts` | Hybrid INT4/INT8 | `1.46 MB` | `535–576 ms` (`7.3x–7.8x`) | `266–272 ms` | `0.063–0.065` | **`15.5x–15.8x realtime`** |
+| `viet_tts_v8_q4.vtts` | Group-32 INT4 | `1.12 MB` | `580–626 ms` (`6.7x–7.2x`) | `307–346 ms` | `0.074–0.083` | `12.0x–13.6x realtime` |
+| `viet_tts_v8_fp32.vtts` | FP32 | `5.80 MB` | `837 ms` (`5.0x`) | `318 ms` | `0.076` | `13.2x realtime` |
+
+Model `mmap` load latency is ~`1.0–3.5 ms` (`Q8`/`Q4Q8`). Speed varies slightly across runs due to mobile SoC thermal scaling and big/LITTLE core scheduling.
 
 ---
 

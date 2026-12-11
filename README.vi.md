@@ -6,7 +6,7 @@ Engine tổng hợp giọng nói tiếng Việt (TTS) 5 giọng đọc chạy ho
 
 - **Kích thước binary CLI (đã strip):** `~196 KB` (ARM64 NEON)
 - **Kích thước model (5 giọng đọc, 22,050 Hz):** `1.12 MB` (`Q4`) / `1.46 MB` (`Q4Q8`) / `1.71 MB` (`Q8`) / `5.80 MB` (`FP32`)
-- **Tốc độ CPU:** `~10x–17x realtime` (`RTF ~0.06–0.10`, 4 luồng; `~7.8x–8.3x` ở 1 luồng) trên ARM64 NEON với `viet_tts_v8_q8` / `q4q8` (nạp model qua `mmap` mất ~1–3 ms)
+- **Tốc độ CPU (4 luồng):** `~14.6x–17.9x realtime` (`RTF ~0.056–0.069`) với `viet_tts_v8_q8` (`~15.5x–15.8x` với `q4q8`) — đo trực tiếp trên máy lỏ **OPPO A15s** (8× ARM Cortex-A53 @ 2.3/1.8 GHz, ARMv8.0-A không có `sdot`, nạp `mmap` ~1–3 ms)
 - **Nền tảng hỗ trợ:** Linux/macOS/Android (ARM64 NEON, x86-64 AVX2, scalar chuẩn) và WebAssembly (`wasm32` SIMD128)
 - **Tích hợp sẵn G2P tiếng Việt:** Chuẩn hóa UTF-8 NFC/NFD, đọc số/tiền tệ/phần trăm và tách âm tiết trực tiếp bằng C99 (không cần `espeak-ng`)
 - **Demo trực tiếp trên trình duyệt (WebAssembly):** [https://linhbhi.github.io/viet-tts-c99/](https://linhbhi.github.io/viet-tts-c99/)
@@ -42,6 +42,26 @@ Các file trọng số được tách sang mục [GitHub Releases (`v1.0.0`)](ht
 | `viet_tts_v8_q4.vtts` | Group-32 INT4 | `1.12 MB` | Dung lượng tối thiểu (WASM / thiết bị ít bộ nhớ) | [Release v1.0.0](https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_q4.vtts) |
 | `viet_tts_v8_fp32.vtts` | FP32 | `5.80 MB` | Bản gốc chưa lượng tử hóa để đối chiếu | [Release v1.0.0](https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/viet_tts_v8_fp32.vtts) |
 | `vits_v8_ema_infer.npz` | NumPy NPZ (EMA) | `5.83 MB` | Kiểm tra hoặc export lại bằng Python/NumPy | [Release v1.0.0](https://github.com/Linhbhi/viet-tts-c99/releases/download/v1.0.0/vits_v8_ema_infer.npz) |
+
+---
+
+## Benchmark thực tế
+
+Toàn bộ số liệu bên dưới được đo trực tiếp trên **máy lỏ OPPO A15s** (môi trường Linux PRoot trên Android):
+
+- **Thiết bị:** OPPO A15s (4 GB RAM / `3.7 GiB` khả dụng)
+- **CPU:** 8× ARM Cortex-A53 (`0xd03`, ARMv8.0-A: 4 nhân tối đa `2.30 GHz` + 4 nhân tối đa `1.80 GHz`)
+- **Backend SIMD:** `arm64-neon-i8` (`asimd` thường — **không có** tập lệnh phần cứng `asimddp` / `sdot`)
+- **Câu test (`~4.2s` audio @ 22,050 Hz):** `"Xin chào, tôi là hệ thống tổng hợp tiếng nói tiếng Việt chạy hoàn toàn trên CPU bằng ngôn ngữ C."`
+
+| File model | Định dạng | Dung lượng | 1 Luồng (`VTTS_THREADS=1`) | 4 Luồng (Mặc định) | RTF (4 luồng) | Tốc độ (4 luồng) |
+|---|---|---:|---:|---:|---:|---:|
+| `viet_tts_v8_q8.vtts` | Per-channel INT8 | `1.71 MB` | `456–500 ms` (`8.4x–9.2x`) | `236–289 ms` | `0.056–0.069` | **`14.6x–17.9x realtime`** |
+| `viet_tts_v8_q4q8.vtts` | Lai INT4/INT8 | `1.46 MB` | `535–576 ms` (`7.3x–7.8x`) | `266–272 ms` | `0.063–0.065` | **`15.5x–15.8x realtime`** |
+| `viet_tts_v8_q4.vtts` | Group-32 INT4 | `1.12 MB` | `580–626 ms` (`6.7x–7.2x`) | `307–346 ms` | `0.074–0.083` | `12.0x–13.6x realtime` |
+| `viet_tts_v8_fp32.vtts` | FP32 | `5.80 MB` | `837 ms` (`5.0x`) | `318 ms` | `0.076` | `13.2x realtime` |
+
+Thời gian nạp file qua `mmap` mất ~`1.0–3.5 ms` (`Q8`/`Q4Q8`). Tốc độ giữa các lần chạy dao động nhẹ do xung nhịp big/LITTLE và nhiệt độ SoC điện thoại.
 
 ---
 
