@@ -15,9 +15,9 @@ Engine tổng hợp giọng nói tiếng Việt (TTS) 5 giọng đọc chạy ho
 
 ## Nghe thử giọng mẫu (Demo)
 
-[![VietTTS-C99 Demo 5 giọng đọc](demo/demo_preview.gif)](https://github.com/Linhbhi/viet-tts-c99/blob/main/demo/viet-tts-c99-demo.mp4)
+[![VietTTS-C99 Showcase Banner](demo/demo_preview.gif)](https://github.com/Linhbhi/viet-tts-c99/blob/main/demo/viet-tts-c99-banner.mp4)
 
-> Xem & nghe video demo đầy đủ 5 giọng đọc: [`demo/viet-tts-c99-demo.mp4`](https://github.com/Linhbhi/viet-tts-c99/blob/main/demo/viet-tts-c99-demo.mp4) · Thử trực tiếp trên trình duyệt: [Live WASM Demo](https://linhbhi.github.io/viet-tts-c99/)
+> Xem video showcase banner: [`demo/viet-tts-c99-banner.mp4`](https://github.com/Linhbhi/viet-tts-c99/blob/main/demo/viet-tts-c99-banner.mp4) · Video demo đủ 5 giọng đọc: [`demo/viet-tts-c99-demo.mp4`](https://github.com/Linhbhi/viet-tts-c99/blob/main/demo/viet-tts-c99-demo.mp4) · Thử trực tiếp trên trình duyệt: [Live WASM Demo](https://linhbhi.github.io/viet-tts-c99/)
 
 Tất cả các file mẫu dưới đây được tổng hợp trực tiếp bằng `./build/vtts` với model `viet_tts_v8_q8.vtts` (`1.71 MB`, WAV PCM 16-bit mono 22,050 Hz).
 

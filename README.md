@@ -15,9 +15,9 @@ Offline 5-speaker Vietnamese Text-to-Speech engine written in pure **C99** with 
 
 ## Voice Demos
 
-[![VietTTS-C99 5-Speaker Demo](demo/demo_preview.gif)](https://github.com/Linhbhi/viet-tts-c99/blob/main/demo/viet-tts-c99-demo.mp4)
+[![VietTTS-C99 Showcase Banner](demo/demo_preview.gif)](https://github.com/Linhbhi/viet-tts-c99/blob/main/demo/viet-tts-c99-banner.mp4)
 
-> Watch & listen to the full 5-speaker demo video: [`demo/viet-tts-c99-demo.mp4`](https://github.com/Linhbhi/viet-tts-c99/blob/main/demo/viet-tts-c99-demo.mp4) · Try interactively in browser: [Live WASM Demo](https://linhbhi.github.io/viet-tts-c99/)
+> Watch showcase banner: [`demo/viet-tts-c99-banner.mp4`](https://github.com/Linhbhi/viet-tts-c99/blob/main/demo/viet-tts-c99-banner.mp4) · Full 5-speaker video: [`demo/viet-tts-c99-demo.mp4`](https://github.com/Linhbhi/viet-tts-c99/blob/main/demo/viet-tts-c99-demo.mp4) · Try interactively in browser: [Live WASM Demo](https://linhbhi.github.io/viet-tts-c99/)
 
 All samples below were synthesized locally with `./build/vtts` using `viet_tts_v8_q8.vtts` (`1.71 MB`, 22,050 Hz mono 16-bit PCM WAV).
 
