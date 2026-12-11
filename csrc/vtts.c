@@ -1,13 +1,11 @@
 /*
- * VietTTS-C99 v5 ("Piper VITS Medium") Pure C99 Inference Engine
+ * VietTTS-C99 v8/v9 Pure C99 Inference Engine
  * Zero external dependencies beyond libc & libm (plus optional POSIX pthreads).
  *
  * Pipeline:
- *   UTF-8 Vietnamese -> Tone-Attached Phonemic G2P v5 (with VITS blank=0) ->
- *   TextEncoder (6x Rel-Pos Transformer, d=192, ff=768, h=2) ->
- *   StochasticDurationPredictor (DDSConv + RQS Spline Reverse Flow) ->
- *   ResidualCouplingBlock (4x WaveNet Affine Coupling Reverse Flow) ->
- *   HiFi-GAN Generator (ups=[8,8,4], 256->128->64->32->1, ResBlock2) ->
+ *   UTF-8 Vietnamese -> Rounded-Nucleus Phonemic G2P ->
+ *   Dual-Rate Acoustic ConvNeXt (+ v9 Token Self-Attention) + Duration Head ->
+ *   MB-iSTFTNet + BigVGAN Snake (+ v9 Harmonic NSF) + 62-tap PQMF ->
  *   22.05 kHz Studio PCM WAV
  */
 #define _POSIX_C_SOURCE 200809L
@@ -35,6 +33,14 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+#ifndef VTTS_MIN_PHONEME_FRAMES
+#define VTTS_MIN_PHONEME_FRAMES 2
+#endif
+
+#ifndef VTTS_DEFAULT_FADE_MS
+#define VTTS_DEFAULT_FADE_MS 8.0f
+#endif
+
 #define VTTS_DTYPE_FP32       0u
 #define VTTS_DTYPE_INT8_PERCH 1u
 #define VTTS_DTYPE_INT4_G32   2u
@@ -47,32 +53,6 @@ typedef struct {
     uint32_t ndims;
     uint32_t shape[3];
 } TensorView;
-
-typedef struct {
-    TensorView q_w, q_b, k_w, k_b, v_w, v_b, o_w, o_b;
-    TensorView rk_w, rv_w;
-    TensorView n1_g, n1_b;
-    TensorView f1_w, f1_b, f2_w, f2_b;
-    TensorView n2_g, n2_b;
-} EncLayerWeights;
-
-typedef struct {
-    TensorView dw_w, dw_b, n1_g, n1_b;
-    TensorView pw_w, pw_b, n2_g, n2_b;
-} DDSLayerWeights;
-
-typedef struct {
-    TensorView pre_w, pre_b;
-    DDSLayerWeights c[3];
-    TensorView proj_w, proj_b;
-} ConvFlowWeights;
-
-typedef struct {
-    TensorView pre_w, pre_b;
-    TensorView in_w[4], in_b[4];
-    TensorView rs_w[4], rs_b[4];
-    TensorView post_w, post_b;
-} FlowLayerWeights;
 
 typedef struct {
     TensorView dw_w, dw_b, ln_g, ln_b;
@@ -99,32 +79,17 @@ struct VttsModel {
 
     uint32_t version, quant_type;
     uint32_t sample_rate, hop_length, n_vocab;
-    uint32_t inter_ch, hidden_ch, filter_ch, n_heads, n_layers;
-    uint32_t up_init_ch, n_flows, wn_layers;
-    uint32_t ups[3], resblock_type;
+    uint32_t inter_ch, hidden_ch, n_heads;
+    uint32_t up_init_ch;
+    uint32_t ups[3];
     uint32_t subbands, istft_n_fft, istft_hop, pqmf_taps;
     uint32_t n_speakers, tok_layers, tok_attn_layers, frm_layers;
     int speaker_id;
-    float noise_scale, length_scale, noise_scale_w;
+    float length_scale;
     int natural_flow;
-    float space_scale;
+    float pause_scale;
 
-    /* 1. TextEncoder (v5/v6/v7) */
-    TensorView ep_emb_w;
-    EncLayerWeights ep[6];
-    TensorView ep_proj_w, ep_proj_b;
-
-    /* 2. StochasticDurationPredictor (v5/v6/v7) */
-    TensorView dp_pre_w, dp_pre_b;
-    DDSLayerWeights dp_c[3];
-    TensorView dp_proj_w, dp_proj_b;
-    TensorView dp_aff_m, dp_aff_ls;
-    ConvFlowWeights dp_f[3];
-
-    /* 3. ResidualCouplingBlock (v5/v6/v7) */
-    FlowLayerWeights fl[4];
-
-    /* 3b. v8/v9 Dual-Rate Acoustic ConvNeXt (+ v9 Token Self-Attention) + Duration Head */
+    /* v8/v9 Dual-Rate Acoustic ConvNeXt (+ v9 Token Self-Attention) + Duration Head */
     TensorView v8_emb_w, v8_spk_w;
     ConvNeXtWeights v8_tk[6];
     TokAttnWeights v9_ta[4];
@@ -134,13 +99,13 @@ struct VttsModel {
     ConvNeXtWeights v8_fr[8];
     TensorView v8_ln_g, v8_ln_b, v8_out_w, v8_out_b;
 
-    /* 4. Generator (v5/v6 HiFi-GAN, v7 MB-iSTFTNet, v8 Snake, v9 Harmonic NSF + Snake) */
+    /* Generator (v8 MB-iSTFTNet + Snake, v9 Harmonic NSF + Snake) */
     TensorView dc_pre_w, dc_pre_b, dc_spk_w;
     TensorView dc_sh_w, dc_sh_b, dc_s0_w, dc_s0_b, dc_s1_w, dc_s1_b;
     TensorView dc_ua[2];
-    TensorView dc_up_w[3], dc_up_b[3];
+    TensorView dc_up_w[2], dc_up_b[2];
     TensorView dc_ra[6][2];
-    TensorView dc_rb_w[9][2], dc_rb_b[9][2];
+    TensorView dc_rb_w[6][2], dc_rb_b[6][2];
     TensorView dc_pa;
     TensorView dc_post_w, dc_post_b;
     TensorView dc_pqmf_g;
@@ -195,61 +160,38 @@ static int parse_and_bind(VttsModel *m) {
     uint32_t u8    = read_u32_le(m->buf + 36);
     uint32_t n_tensors = read_u32_le(m->buf + 40);
     uint32_t u10       = read_u32_le(m->buf + 44);
-    m->noise_scale   = read_f32_le(m->buf + 52);
     m->length_scale  = read_f32_le(m->buf + 56);
-    m->noise_scale_w = read_f32_le(m->buf + 60);
-    m->natural_flow  = (m->version >= 6u) ? 1 : 0;
-    m->space_scale   = 0.35f;
+    m->natural_flow  = 1;
+    m->pause_scale   = 1.0f;
 
     m->inter_ch      = u5 & 0xFFFFu;
     m->hidden_ch     = (u5 >> 16) & 0xFFFFu;
-    m->filter_ch     = u6 & 0xFFFFu;
-    m->n_heads       = (u6 >> 16) & 0xFFu;
-    m->n_layers      = (u6 >> 24) & 0xFFu;
     m->up_init_ch    = u7 & 0xFFFFu;
-    m->n_flows       = (u7 >> 16) & 0xFFu;
-    m->wn_layers     = (u7 >> 24) & 0xFFu;
     m->ups[0]        = u8 & 0xFFu;
     m->ups[1]        = (u8 >> 8) & 0xFFu;
     m->ups[2]        = (u8 >> 16) & 0xFFu;
-    m->resblock_type = (u8 >> 24) & 0xFFu;
     m->subbands      = u10 & 0xFFu;
     m->istft_n_fft   = (u10 >> 8) & 0xFFu;
     m->istft_hop     = (u10 >> 16) & 0xFFu;
     m->pqmf_taps     = (u10 >> 24) & 0xFFu;
 
-    if (m->version != 5u && m->version != 6u && m->version != 7u && m->version != 8u && m->version != 9u) return -1;
+    if (m->version != 8u && m->version != 9u) return -1;
     if (m->sample_rate == 0 || m->hop_length == 0 || m->n_vocab != 256u) return -1;
-    if (m->version == 8u || m->version == 9u) {
-        m->n_speakers = u6 & 0xFFFFu;
-        m->tok_layers = (u6 >> 16) & 0xFFu;
-        m->frm_layers = (u6 >> 24) & 0xFFu;
-        m->tok_attn_layers = (m->version == 9u) ? ((u7 >> 16) & 0xFFu) : 0u;
-        m->n_heads         = (m->version == 9u) ? ((u7 >> 24) & 0xFFu) : 1u;
-        if (m->version == 8u && m->inter_ch != 192u) return -1;
-        if (m->version == 9u && m->inter_ch != 80u) return -1;
-        if (m->hidden_ch < 32u || m->hidden_ch > 256u) return -1;
-        if (m->n_speakers == 0u || m->n_speakers > 64u) return -1;
-        if (m->tok_layers == 0u || m->tok_layers > 6u || m->frm_layers == 0u || m->frm_layers > 8u) return -1;
-        if (m->tok_attn_layers > 4u) return -1;
-        if (m->tok_attn_layers > 0u && (m->n_heads == 0u || (m->hidden_ch % m->n_heads) != 0u)) return -1;
-        if (m->up_init_ch < 64u || m->up_init_ch > 256u || (m->up_init_ch % 4u) != 0u) return -1;
-        if (m->ups[0] != 4u || m->ups[1] != 4u || m->ups[2] != 0u) return -1;
-        if (m->subbands != 4u || m->istft_n_fft != 16u || m->istft_hop != 4u || m->pqmf_taps != 62u) return -1;
-    } else {
-        m->n_speakers = 1u;
-        if (m->n_heads != 2u || m->n_layers != 6u || m->n_flows != 4u || m->resblock_type != 2u) return -1;
-        if (m->version == 7u) {
-            if (m->inter_ch != 128u || m->hidden_ch != 128u || m->filter_ch != 384u) return -1;
-            if (m->up_init_ch != 192u || m->wn_layers != 3u) return -1;
-            if (m->ups[0] != 4u || m->ups[1] != 4u || m->ups[2] != 0u) return -1;
-            if (m->subbands != 4u || m->istft_n_fft != 16u || m->istft_hop != 4u || m->pqmf_taps != 62u) return -1;
-        } else {
-            if (m->inter_ch != 192u || m->hidden_ch != 192u || m->filter_ch != 768u) return -1;
-            if (m->up_init_ch != 256u || m->wn_layers != 4u) return -1;
-            if (m->ups[0] != 8u || m->ups[1] != 8u || m->ups[2] != 4u) return -1;
-        }
-    }
+    m->n_speakers = u6 & 0xFFFFu;
+    m->tok_layers = (u6 >> 16) & 0xFFu;
+    m->frm_layers = (u6 >> 24) & 0xFFu;
+    m->tok_attn_layers = (m->version == 9u) ? ((u7 >> 16) & 0xFFu) : 0u;
+    m->n_heads         = (m->version == 9u) ? ((u7 >> 24) & 0xFFu) : 1u;
+    if (m->version == 8u && m->inter_ch != 192u) return -1;
+    if (m->version == 9u && m->inter_ch != 80u) return -1;
+    if (m->hidden_ch < 32u || m->hidden_ch > 256u) return -1;
+    if (m->n_speakers == 0u || m->n_speakers > 64u) return -1;
+    if (m->tok_layers == 0u || m->tok_layers > 6u || m->frm_layers == 0u || m->frm_layers > 8u) return -1;
+    if (m->tok_attn_layers > 4u) return -1;
+    if (m->tok_attn_layers > 0u && (m->n_heads == 0u || (m->hidden_ch % m->n_heads) != 0u)) return -1;
+    if (m->up_init_ch < 64u || m->up_init_ch > 256u || (m->up_init_ch % 4u) != 0u) return -1;
+    if (m->ups[0] != 4u || m->ups[1] != 4u || m->ups[2] != 0u) return -1;
+    if (m->subbands != 4u || m->istft_n_fft != 16u || m->istft_hop != 4u || m->pqmf_taps != 62u) return -1;
     if (n_tensors == 0 || n_tensors > 2048u) return -1;
 
     size_t dir_bytes = (size_t)n_tensors * 64u;
@@ -277,14 +219,19 @@ static int parse_and_bind(VttsModel *m) {
 
         if (dtype == VTTS_DTYPE_FP32) {
             uint64_t nbytes = count * 4u;
-            if (data_off > m->buf_size || nbytes > m->buf_size - data_off) { free(dir); return -1; }
+            if (data_off < 64u + dir_bytes || (data_off & 3u) != 0u ||
+                data_off > m->buf_size || nbytes > m->buf_size - data_off) {
+                free(dir);
+                return -1;
+            }
             dir[i].view.data = m->buf + data_off;
             dir[i].view.scales = NULL;
             dir[i].view.scales_f16 = NULL;
         } else if (dtype == VTTS_DTYPE_INT8_PERCH) {
             uint64_t nbytes = count;
             uint64_t sbytes = (uint64_t)s0 * 4u;
-            if (ndims != 2 || data_off > m->buf_size || nbytes > m->buf_size - data_off ||
+            if (ndims != 2 || data_off < 64u + dir_bytes || sc_off < 64u + dir_bytes ||
+                (sc_off & 3u) != 0u || data_off > m->buf_size || nbytes > m->buf_size - data_off ||
                 sc_off > m->buf_size || sbytes > m->buf_size - sc_off) {
                 free(dir);
                 return -1;
@@ -296,7 +243,8 @@ static int parse_and_bind(VttsModel *m) {
             if (ndims != 2 || (s1 % 32u) != 0u) { free(dir); return -1; }
             uint64_t nbytes = (uint64_t)s0 * (uint64_t)(s1 / 2u);
             uint64_t sbytes = (uint64_t)s0 * (uint64_t)(s1 / 32u) * 2u;
-            if (data_off > m->buf_size || nbytes > m->buf_size - data_off ||
+            if (data_off < 64u + dir_bytes || sc_off < 64u + dir_bytes ||
+                (sc_off & 1u) != 0u || data_off > m->buf_size || nbytes > m->buf_size - data_off ||
                 sc_off > m->buf_size || sbytes > m->buf_size - sc_off) {
                 free(dir);
                 return -1;
@@ -315,227 +263,105 @@ static int parse_and_bind(VttsModel *m) {
         dir[i].view.shape[2] = s2;
     }
 
-    const uint32_t D = m->inter_ch;
-    const uint32_t F = m->filter_ch;
-    const uint32_t HD = D / m->n_heads;
-    const uint32_t HALF = D / 2u;
-    const int WN = (int)m->wn_layers;
-
     char nm[32];
 #define BIND(dst, name_str, nd, d0, d1) \
     do { if (find_tensor(dir, n_tensors, (name_str), (nd), (d0), (d1), &(dst)) != 0) { free(dir); return -1; } } while (0)
-#define BIND_DDS(arr, pfx) \
-    do { \
-        for (int _l = 0; _l < 3; _l++) { \
-            snprintf(nm, sizeof(nm), "%s.%d.dw.w", (pfx), _l); BIND((arr)[_l].dw_w, nm, 2, D, 3); \
-            snprintf(nm, sizeof(nm), "%s.%d.dw.b", (pfx), _l); BIND((arr)[_l].dw_b, nm, 1, D, 1); \
-            snprintf(nm, sizeof(nm), "%s.%d.n1.g", (pfx), _l); BIND((arr)[_l].n1_g, nm, 1, D, 1); \
-            snprintf(nm, sizeof(nm), "%s.%d.n1.b", (pfx), _l); BIND((arr)[_l].n1_b, nm, 1, D, 1); \
-            snprintf(nm, sizeof(nm), "%s.%d.pw.w", (pfx), _l); BIND((arr)[_l].pw_w, nm, 2, D, D); \
-            snprintf(nm, sizeof(nm), "%s.%d.pw.b", (pfx), _l); BIND((arr)[_l].pw_b, nm, 1, D, 1); \
-            snprintf(nm, sizeof(nm), "%s.%d.n2.g", (pfx), _l); BIND((arr)[_l].n2_g, nm, 1, D, 1); \
-            snprintf(nm, sizeof(nm), "%s.%d.n2.b", (pfx), _l); BIND((arr)[_l].n2_b, nm, 1, D, 1); \
-        } \
-    } while (0)
 
-    if (m->version == 8u || m->version == 9u) {
-        const uint32_t Da = m->hidden_ch;
-        const uint32_t ZC = m->inter_ch; /* 192 (v8) or 80 (v9 mel) */
-        const uint32_t OUTC = (m->version == 9u) ? (ZC + 2u) : ZC;
-        const uint32_t DC0 = m->up_init_ch;
-        const uint32_t DC1 = DC0 / 2u;
-        const uint32_t DC2 = DC0 / 4u;
-        BIND(m->v8_emb_w, "ac.emb.w", 2, 256, Da);
-        BIND(m->v8_spk_w, "ac.spk.w", 2, m->n_speakers, Da);
-        for (uint32_t i = 0; i < m->tok_layers; i++) {
-            snprintf(nm, sizeof(nm), "tk.%u.dw.w", i); BIND(m->v8_tk[i].dw_w, nm, 2, Da, 5);
-            snprintf(nm, sizeof(nm), "tk.%u.dw.b", i); BIND(m->v8_tk[i].dw_b, nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "tk.%u.ln.g", i); BIND(m->v8_tk[i].ln_g, nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "tk.%u.ln.b", i); BIND(m->v8_tk[i].ln_b, nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "tk.%u.p1.w", i); BIND(m->v8_tk[i].p1_w, nm, 2, 2u * Da, Da);
-            snprintf(nm, sizeof(nm), "tk.%u.p1.b", i); BIND(m->v8_tk[i].p1_b, nm, 1, 2u * Da, 1);
-            snprintf(nm, sizeof(nm), "tk.%u.p2.w", i); BIND(m->v8_tk[i].p2_w, nm, 2, Da, 2u * Da);
-            snprintf(nm, sizeof(nm), "tk.%u.p2.b", i); BIND(m->v8_tk[i].p2_b, nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "tk.%u.gm",   i); BIND(m->v8_tk[i].gm,   nm, 1, Da, 1);
-        }
-        for (uint32_t i = 0; i < m->tok_attn_layers; i++) {
-            snprintf(nm, sizeof(nm), "ta.%u.n1.g",  i); BIND(m->v9_ta[i].n1_g,  nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "ta.%u.n1.b",  i); BIND(m->v9_ta[i].n1_b,  nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "ta.%u.qkv.w", i); BIND(m->v9_ta[i].qkv_w, nm, 2, 3u * Da, Da);
-            snprintf(nm, sizeof(nm), "ta.%u.qkv.b", i); BIND(m->v9_ta[i].qkv_b, nm, 1, 3u * Da, 1);
-            snprintf(nm, sizeof(nm), "ta.%u.o.w",   i); BIND(m->v9_ta[i].o_w,   nm, 2, Da, Da);
-            snprintf(nm, sizeof(nm), "ta.%u.o.b",   i); BIND(m->v9_ta[i].o_b,   nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "ta.%u.n2.g",  i); BIND(m->v9_ta[i].n2_g,  nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "ta.%u.n2.b",  i); BIND(m->v9_ta[i].n2_b,  nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "ta.%u.f1.w",  i); BIND(m->v9_ta[i].f1_w,  nm, 2, 2u * Da, Da);
-            snprintf(nm, sizeof(nm), "ta.%u.f1.b",  i); BIND(m->v9_ta[i].f1_b,  nm, 1, 2u * Da, 1);
-            snprintf(nm, sizeof(nm), "ta.%u.f2.w",  i); BIND(m->v9_ta[i].f2_w,  nm, 2, Da, 2u * Da);
-            snprintf(nm, sizeof(nm), "ta.%u.f2.b",  i); BIND(m->v9_ta[i].f2_b,  nm, 1, Da, 1);
-        }
-        for (int i = 0; i < 2; i++) {
-            snprintf(nm, sizeof(nm), "du.%d.dw.w", i); BIND(m->v8_du[i].dw_w, nm, 2, Da, 3);
-            snprintf(nm, sizeof(nm), "du.%d.dw.b", i); BIND(m->v8_du[i].dw_b, nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "du.%d.ln.g", i); BIND(m->v8_du[i].ln_g, nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "du.%d.ln.b", i); BIND(m->v8_du[i].ln_b, nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "du.%d.pw.w", i); BIND(m->v8_du[i].pw_w, nm, 2, Da, Da);
-            snprintf(nm, sizeof(nm), "du.%d.pw.b", i); BIND(m->v8_du[i].pw_b, nm, 1, Da, 1);
-        }
-        BIND(m->v8_du_out_w, "du.out.w", 2, 1, Da);
-        BIND(m->v8_du_out_b, "du.out.b", 1, 1, 1);
-        BIND(m->v8_ph_w,     "ac.ph.w",  2, Da, 4);
-        BIND(m->v8_ph_b,     "ac.ph.b",  1, Da, 1);
-        for (uint32_t i = 0; i < m->frm_layers; i++) {
-            snprintf(nm, sizeof(nm), "fr.%u.dw.w", i); BIND(m->v8_fr[i].dw_w, nm, 2, Da, 7);
-            snprintf(nm, sizeof(nm), "fr.%u.dw.b", i); BIND(m->v8_fr[i].dw_b, nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "fr.%u.ln.g", i); BIND(m->v8_fr[i].ln_g, nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "fr.%u.ln.b", i); BIND(m->v8_fr[i].ln_b, nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "fr.%u.p1.w", i); BIND(m->v8_fr[i].p1_w, nm, 2, 2u * Da, Da);
-            snprintf(nm, sizeof(nm), "fr.%u.p1.b", i); BIND(m->v8_fr[i].p1_b, nm, 1, 2u * Da, 1);
-            snprintf(nm, sizeof(nm), "fr.%u.p2.w", i); BIND(m->v8_fr[i].p2_w, nm, 2, Da, 2u * Da);
-            snprintf(nm, sizeof(nm), "fr.%u.p2.b", i); BIND(m->v8_fr[i].p2_b, nm, 1, Da, 1);
-            snprintf(nm, sizeof(nm), "fr.%u.gm",   i); BIND(m->v8_fr[i].gm,   nm, 1, Da, 1);
-        }
-        BIND(m->v8_ln_g,  "ac.ln.g",  1, Da, 1);
-        BIND(m->v8_ln_b,  "ac.ln.b",  1, Da, 1);
-        BIND(m->v8_out_w, "ac.out.w", 2, OUTC, Da);
-        BIND(m->v8_out_b, "ac.out.b", 1, OUTC, 1);
+    const uint32_t Da = m->hidden_ch;
+    const uint32_t ZC = m->inter_ch; /* 192 (v8) or 80 (v9 mel) */
+    const uint32_t OUTC = (m->version == 9u) ? (ZC + 2u) : ZC;
+    const uint32_t DC0 = m->up_init_ch;
+    const uint32_t DC1 = DC0 / 2u;
+    const uint32_t DC2 = DC0 / 4u;
+    BIND(m->v8_emb_w, "ac.emb.w", 2, 256, Da);
+    BIND(m->v8_spk_w, "ac.spk.w", 2, m->n_speakers, Da);
+    for (uint32_t i = 0; i < m->tok_layers; i++) {
+        snprintf(nm, sizeof(nm), "tk.%u.dw.w", i); BIND(m->v8_tk[i].dw_w, nm, 2, Da, 5);
+        snprintf(nm, sizeof(nm), "tk.%u.dw.b", i); BIND(m->v8_tk[i].dw_b, nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "tk.%u.ln.g", i); BIND(m->v8_tk[i].ln_g, nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "tk.%u.ln.b", i); BIND(m->v8_tk[i].ln_b, nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "tk.%u.p1.w", i); BIND(m->v8_tk[i].p1_w, nm, 2, 2u * Da, Da);
+        snprintf(nm, sizeof(nm), "tk.%u.p1.b", i); BIND(m->v8_tk[i].p1_b, nm, 1, 2u * Da, 1);
+        snprintf(nm, sizeof(nm), "tk.%u.p2.w", i); BIND(m->v8_tk[i].p2_w, nm, 2, Da, 2u * Da);
+        snprintf(nm, sizeof(nm), "tk.%u.p2.b", i); BIND(m->v8_tk[i].p2_b, nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "tk.%u.gm",   i); BIND(m->v8_tk[i].gm,   nm, 1, Da, 1);
+    }
+    for (uint32_t i = 0; i < m->tok_attn_layers; i++) {
+        snprintf(nm, sizeof(nm), "ta.%u.n1.g",  i); BIND(m->v9_ta[i].n1_g,  nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "ta.%u.n1.b",  i); BIND(m->v9_ta[i].n1_b,  nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "ta.%u.qkv.w", i); BIND(m->v9_ta[i].qkv_w, nm, 2, 3u * Da, Da);
+        snprintf(nm, sizeof(nm), "ta.%u.qkv.b", i); BIND(m->v9_ta[i].qkv_b, nm, 1, 3u * Da, 1);
+        snprintf(nm, sizeof(nm), "ta.%u.o.w",   i); BIND(m->v9_ta[i].o_w,   nm, 2, Da, Da);
+        snprintf(nm, sizeof(nm), "ta.%u.o.b",   i); BIND(m->v9_ta[i].o_b,   nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "ta.%u.n2.g",  i); BIND(m->v9_ta[i].n2_g,  nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "ta.%u.n2.b",  i); BIND(m->v9_ta[i].n2_b,  nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "ta.%u.f1.w",  i); BIND(m->v9_ta[i].f1_w,  nm, 2, 2u * Da, Da);
+        snprintf(nm, sizeof(nm), "ta.%u.f1.b",  i); BIND(m->v9_ta[i].f1_b,  nm, 1, 2u * Da, 1);
+        snprintf(nm, sizeof(nm), "ta.%u.f2.w",  i); BIND(m->v9_ta[i].f2_w,  nm, 2, Da, 2u * Da);
+        snprintf(nm, sizeof(nm), "ta.%u.f2.b",  i); BIND(m->v9_ta[i].f2_b,  nm, 1, Da, 1);
+    }
+    for (int i = 0; i < 2; i++) {
+        snprintf(nm, sizeof(nm), "du.%d.dw.w", i); BIND(m->v8_du[i].dw_w, nm, 2, Da, 3);
+        snprintf(nm, sizeof(nm), "du.%d.dw.b", i); BIND(m->v8_du[i].dw_b, nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "du.%d.ln.g", i); BIND(m->v8_du[i].ln_g, nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "du.%d.ln.b", i); BIND(m->v8_du[i].ln_b, nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "du.%d.pw.w", i); BIND(m->v8_du[i].pw_w, nm, 2, Da, Da);
+        snprintf(nm, sizeof(nm), "du.%d.pw.b", i); BIND(m->v8_du[i].pw_b, nm, 1, Da, 1);
+    }
+    BIND(m->v8_du_out_w, "du.out.w", 2, 1, Da);
+    BIND(m->v8_du_out_b, "du.out.b", 1, 1, 1);
+    BIND(m->v8_ph_w,     "ac.ph.w",  2, Da, 4);
+    BIND(m->v8_ph_b,     "ac.ph.b",  1, Da, 1);
+    for (uint32_t i = 0; i < m->frm_layers; i++) {
+        snprintf(nm, sizeof(nm), "fr.%u.dw.w", i); BIND(m->v8_fr[i].dw_w, nm, 2, Da, 7);
+        snprintf(nm, sizeof(nm), "fr.%u.dw.b", i); BIND(m->v8_fr[i].dw_b, nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "fr.%u.ln.g", i); BIND(m->v8_fr[i].ln_g, nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "fr.%u.ln.b", i); BIND(m->v8_fr[i].ln_b, nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "fr.%u.p1.w", i); BIND(m->v8_fr[i].p1_w, nm, 2, 2u * Da, Da);
+        snprintf(nm, sizeof(nm), "fr.%u.p1.b", i); BIND(m->v8_fr[i].p1_b, nm, 1, 2u * Da, 1);
+        snprintf(nm, sizeof(nm), "fr.%u.p2.w", i); BIND(m->v8_fr[i].p2_w, nm, 2, Da, 2u * Da);
+        snprintf(nm, sizeof(nm), "fr.%u.p2.b", i); BIND(m->v8_fr[i].p2_b, nm, 1, Da, 1);
+        snprintf(nm, sizeof(nm), "fr.%u.gm",   i); BIND(m->v8_fr[i].gm,   nm, 1, Da, 1);
+    }
+    BIND(m->v8_ln_g,  "ac.ln.g",  1, Da, 1);
+    BIND(m->v8_ln_b,  "ac.ln.b",  1, Da, 1);
+    BIND(m->v8_out_w, "ac.out.w", 2, OUTC, Da);
+    BIND(m->v8_out_b, "ac.out.b", 1, OUTC, 1);
 
-        BIND(m->dc_pre_w, "dc.pre.w", 2, DC0, ZC * 7u);
-        BIND(m->dc_pre_b, "dc.pre.b", 1, DC0, 1);
-        BIND(m->dc_spk_w, "dc.spk.w", 2, m->n_speakers, DC0);
-        if (m->version == 9u) {
-            BIND(m->dc_sh_w, "dc.sh.w", 2, 1, 8);
-            BIND(m->dc_sh_b, "dc.sh.b", 1, 1, 1);
-            BIND(m->dc_s0_w, "dc.s0.w", 2, DC1, 2u * 32u);
-            BIND(m->dc_s0_b, "dc.s0.b", 1, DC1, 1);
-            BIND(m->dc_s1_w, "dc.s1.w", 2, DC2, 2u * 8u);
-            BIND(m->dc_s1_b, "dc.s1.b", 1, DC2, 1);
-        }
-        static const uint32_t k_rb_k8[3] = {3, 5, 7};
-        uint32_t up_ic8[2] = {DC0, DC1};
-        uint32_t up_oc8[2] = {DC1, DC2};
-        for (int u = 0; u < 2; u++) {
-            snprintf(nm, sizeof(nm), "dc.ua.%d", u);   BIND(m->dc_ua[u],   nm, 1, up_ic8[u], 1);
-            snprintf(nm, sizeof(nm), "dc.up.%d.w", u); BIND(m->dc_up_w[u], nm, 2, 8u * up_oc8[u], up_ic8[u]);
-            snprintf(nm, sizeof(nm), "dc.up.%d.b", u); BIND(m->dc_up_b[u], nm, 1, up_oc8[u], 1);
-            for (int j = 0; j < 3; j++) {
-                int r = u * 3 + j;
-                for (int c = 0; c < 2; c++) {
-                    snprintf(nm, sizeof(nm), "dc.ra.%d.%d", r, c);   BIND(m->dc_ra[r][c],   nm, 1, up_oc8[u], 1);
-                    snprintf(nm, sizeof(nm), "dc.rb.%d.%d.w", r, c); BIND(m->dc_rb_w[r][c], nm, 2, up_oc8[u], k_rb_k8[j] * up_oc8[u]);
-                    snprintf(nm, sizeof(nm), "dc.rb.%d.%d.b", r, c); BIND(m->dc_rb_b[r][c], nm, 1, up_oc8[u], 1);
-                }
+    BIND(m->dc_pre_w, "dc.pre.w", 2, DC0, ZC * 7u);
+    BIND(m->dc_pre_b, "dc.pre.b", 1, DC0, 1);
+    BIND(m->dc_spk_w, "dc.spk.w", 2, m->n_speakers, DC0);
+    if (m->version == 9u) {
+        BIND(m->dc_sh_w, "dc.sh.w", 2, 1, 8);
+        BIND(m->dc_sh_b, "dc.sh.b", 1, 1, 1);
+        BIND(m->dc_s0_w, "dc.s0.w", 2, DC1, 2u * 32u);
+        BIND(m->dc_s0_b, "dc.s0.b", 1, DC1, 1);
+        BIND(m->dc_s1_w, "dc.s1.w", 2, DC2, 2u * 8u);
+        BIND(m->dc_s1_b, "dc.s1.b", 1, DC2, 1);
+    }
+    static const uint32_t k_rb_k8[3] = {3, 5, 7};
+    uint32_t up_ic8[2] = {DC0, DC1};
+    uint32_t up_oc8[2] = {DC1, DC2};
+    for (int u = 0; u < 2; u++) {
+        snprintf(nm, sizeof(nm), "dc.ua.%d", u);   BIND(m->dc_ua[u],   nm, 1, up_ic8[u], 1);
+        snprintf(nm, sizeof(nm), "dc.up.%d.w", u); BIND(m->dc_up_w[u], nm, 2, 8u * up_oc8[u], up_ic8[u]);
+        snprintf(nm, sizeof(nm), "dc.up.%d.b", u); BIND(m->dc_up_b[u], nm, 1, up_oc8[u], 1);
+        for (int j = 0; j < 3; j++) {
+            int r = u * 3 + j;
+            for (int c = 0; c < 2; c++) {
+                snprintf(nm, sizeof(nm), "dc.ra.%d.%d", r, c);   BIND(m->dc_ra[r][c],   nm, 1, up_oc8[u], 1);
+                snprintf(nm, sizeof(nm), "dc.rb.%d.%d.w", r, c); BIND(m->dc_rb_w[r][c], nm, 2, up_oc8[u], k_rb_k8[j] * up_oc8[u]);
+                snprintf(nm, sizeof(nm), "dc.rb.%d.%d.b", r, c); BIND(m->dc_rb_b[r][c], nm, 1, up_oc8[u], 1);
             }
         }
-        uint32_t post_oc = m->subbands * (m->istft_n_fft + 2u);
-        BIND(m->dc_pa,     "dc.pa",     1, DC2, 1);
-        BIND(m->dc_post_w, "dc.post.w", 2, post_oc, DC2 * 7u);
-        BIND(m->dc_post_b, "dc.post.b", 1, post_oc, 1);
-        BIND(m->dc_pqmf_g, "dc.pqmf.g", 2, m->subbands, m->pqmf_taps + 1u);
-        free(dir);
-        return 0;
     }
-
-    /* 1. TextEncoder */
-    BIND(m->ep_emb_w, "ep.emb.w", 2, 256, D);
-    for (int i = 0; i < 6; i++) {
-        snprintf(nm, sizeof(nm), "ep.%d.q.w", i);  BIND(m->ep[i].q_w,  nm, 2, D, D);
-        snprintf(nm, sizeof(nm), "ep.%d.q.b", i);  BIND(m->ep[i].q_b,  nm, 1, D, 1);
-        snprintf(nm, sizeof(nm), "ep.%d.k.w", i);  BIND(m->ep[i].k_w,  nm, 2, D, D);
-        snprintf(nm, sizeof(nm), "ep.%d.k.b", i);  BIND(m->ep[i].k_b,  nm, 1, D, 1);
-        snprintf(nm, sizeof(nm), "ep.%d.v.w", i);  BIND(m->ep[i].v_w,  nm, 2, D, D);
-        snprintf(nm, sizeof(nm), "ep.%d.v.b", i);  BIND(m->ep[i].v_b,  nm, 1, D, 1);
-        snprintf(nm, sizeof(nm), "ep.%d.o.w", i);  BIND(m->ep[i].o_w,  nm, 2, D, D);
-        snprintf(nm, sizeof(nm), "ep.%d.o.b", i);  BIND(m->ep[i].o_b,  nm, 1, D, 1);
-        snprintf(nm, sizeof(nm), "ep.%d.rk.w", i); BIND(m->ep[i].rk_w, nm, 2, 9, HD);
-        snprintf(nm, sizeof(nm), "ep.%d.rv.w", i); BIND(m->ep[i].rv_w, nm, 2, 9, HD);
-        snprintf(nm, sizeof(nm), "ep.%d.n1.g", i); BIND(m->ep[i].n1_g, nm, 1, D, 1);
-        snprintf(nm, sizeof(nm), "ep.%d.n1.b", i); BIND(m->ep[i].n1_b, nm, 1, D, 1);
-        snprintf(nm, sizeof(nm), "ep.%d.f1.w", i); BIND(m->ep[i].f1_w, nm, 2, F, D * 3u);
-        snprintf(nm, sizeof(nm), "ep.%d.f1.b", i); BIND(m->ep[i].f1_b, nm, 1, F, 1);
-        snprintf(nm, sizeof(nm), "ep.%d.f2.w", i); BIND(m->ep[i].f2_w, nm, 2, D, F * 3u);
-        snprintf(nm, sizeof(nm), "ep.%d.f2.b", i); BIND(m->ep[i].f2_b, nm, 1, D, 1);
-        snprintf(nm, sizeof(nm), "ep.%d.n2.g", i); BIND(m->ep[i].n2_g, nm, 1, D, 1);
-        snprintf(nm, sizeof(nm), "ep.%d.n2.b", i); BIND(m->ep[i].n2_b, nm, 1, D, 1);
-    }
-    BIND(m->ep_proj_w, "ep.proj.w", 2, 2u * D, D);
-    BIND(m->ep_proj_b, "ep.proj.b", 1, 2u * D, 1);
-
-    /* 2. SDP */
-    BIND(m->dp_pre_w, "dp.pre.w", 2, D, D);
-    BIND(m->dp_pre_b, "dp.pre.b", 1, D, 1);
-    BIND_DDS(m->dp_c, "dp.c");
-    BIND(m->dp_proj_w, "dp.proj.w", 2, D, D);
-    BIND(m->dp_proj_b, "dp.proj.b", 1, D, 1);
-    BIND(m->dp_aff_m,  "dp.aff.m",  1, 2, 1);
-    BIND(m->dp_aff_ls, "dp.aff.ls", 1, 2, 1);
-    for (int s = 0; s < 3; s++) {
-        char pfx[16];
-        snprintf(nm, sizeof(nm), "dp.f%d.pre.w", s);  BIND(m->dp_f[s].pre_w,  nm, 2, D, 1);
-        snprintf(nm, sizeof(nm), "dp.f%d.pre.b", s);  BIND(m->dp_f[s].pre_b,  nm, 1, D, 1);
-        snprintf(pfx, sizeof(pfx), "dp.f%d.c", s);    BIND_DDS(m->dp_f[s].c, pfx);
-        snprintf(nm, sizeof(nm), "dp.f%d.proj.w", s); BIND(m->dp_f[s].proj_w, nm, 2, 29, D);
-        snprintf(nm, sizeof(nm), "dp.f%d.proj.b", s); BIND(m->dp_f[s].proj_b, nm, 1, 29, 1);
-    }
-
-    /* 3. ResidualCouplingBlock */
-    for (int s = 0; s < 4; s++) {
-        snprintf(nm, sizeof(nm), "fl.%d.pre.w", s); BIND(m->fl[s].pre_w, nm, 2, D, HALF);
-        snprintf(nm, sizeof(nm), "fl.%d.pre.b", s); BIND(m->fl[s].pre_b, nm, 1, D, 1);
-        for (int l = 0; l < WN; l++) {
-            uint32_t rso = (l < WN - 1) ? (2u * D) : D;
-            snprintf(nm, sizeof(nm), "fl.%d.in.%d.w", s, l); BIND(m->fl[s].in_w[l], nm, 2, 2u * D, 5u * D);
-            snprintf(nm, sizeof(nm), "fl.%d.in.%d.b", s, l); BIND(m->fl[s].in_b[l], nm, 1, 2u * D, 1);
-            snprintf(nm, sizeof(nm), "fl.%d.rs.%d.w", s, l); BIND(m->fl[s].rs_w[l], nm, 2, rso, D);
-            snprintf(nm, sizeof(nm), "fl.%d.rs.%d.b", s, l); BIND(m->fl[s].rs_b[l], nm, 1, rso, 1);
-        }
-        snprintf(nm, sizeof(nm), "fl.%d.post.w", s); BIND(m->fl[s].post_w, nm, 2, HALF, D);
-        snprintf(nm, sizeof(nm), "fl.%d.post.b", s); BIND(m->fl[s].post_b, nm, 1, HALF, 1);
-    }
-
-    /* 4. Generator (v5/v6 HiFi-GAN or v7 MB-iSTFTNet) */
-    BIND(m->dc_pre_w, "dc.pre.w", 2, m->up_init_ch, D * 7u);
-    BIND(m->dc_pre_b, "dc.pre.b", 1, m->up_init_ch, 1);
-    static const uint32_t k_rb_k[3] = {3, 5, 7};
-    if (m->version == 7u) {
-        static const uint32_t k_up_ic7[2] = {192, 96};
-        static const uint32_t k_up_oc7[2] = {96, 48};
-        static const uint32_t k_up_k7[2]  = {8, 8};
-        for (int u = 0; u < 2; u++) {
-            snprintf(nm, sizeof(nm), "dc.up.%d.w", u); BIND(m->dc_up_w[u], nm, 2, k_up_k7[u] * k_up_oc7[u], k_up_ic7[u]);
-            snprintf(nm, sizeof(nm), "dc.up.%d.b", u); BIND(m->dc_up_b[u], nm, 1, k_up_oc7[u], 1);
-            for (int j = 0; j < 3; j++) {
-                int r = u * 3 + j;
-                for (int c = 0; c < 2; c++) {
-                    snprintf(nm, sizeof(nm), "dc.rb.%d.%d.w", r, c); BIND(m->dc_rb_w[r][c], nm, 2, k_up_oc7[u], k_rb_k[j] * k_up_oc7[u]);
-                    snprintf(nm, sizeof(nm), "dc.rb.%d.%d.b", r, c); BIND(m->dc_rb_b[r][c], nm, 1, k_up_oc7[u], 1);
-                }
-            }
-        }
-        uint32_t post_oc = m->subbands * (m->istft_n_fft + 2u);
-        BIND(m->dc_post_w, "dc.post.w", 2, post_oc, 48u * 7u);
-        BIND(m->dc_post_b, "dc.post.b", 1, post_oc, 1);
-        BIND(m->dc_pqmf_g, "dc.pqmf.g", 2, m->subbands, m->pqmf_taps + 1u);
-    } else {
-        static const uint32_t k_up_ic[3] = {256, 128, 64};
-        static const uint32_t k_up_oc[3] = {128, 64, 32};
-        static const uint32_t k_up_k[3]  = {16, 16, 8};
-        for (int u = 0; u < 3; u++) {
-            snprintf(nm, sizeof(nm), "dc.up.%d.w", u); BIND(m->dc_up_w[u], nm, 2, k_up_k[u] * k_up_oc[u], k_up_ic[u]);
-            snprintf(nm, sizeof(nm), "dc.up.%d.b", u); BIND(m->dc_up_b[u], nm, 1, k_up_oc[u], 1);
-            for (int j = 0; j < 3; j++) {
-                int r = u * 3 + j;
-                for (int c = 0; c < 2; c++) {
-                    snprintf(nm, sizeof(nm), "dc.rb.%d.%d.w", r, c); BIND(m->dc_rb_w[r][c], nm, 2, k_up_oc[u], k_rb_k[j] * k_up_oc[u]);
-                    snprintf(nm, sizeof(nm), "dc.rb.%d.%d.b", r, c); BIND(m->dc_rb_b[r][c], nm, 1, k_up_oc[u], 1);
-                }
-            }
-        }
-        BIND(m->dc_post_w, "dc.post.w", 2, 1, 32 * 7);
-    }
+    uint32_t post_oc = m->subbands * (m->istft_n_fft + 2u);
+    BIND(m->dc_pa,     "dc.pa",     1, DC2, 1);
+    BIND(m->dc_post_w, "dc.post.w", 2, post_oc, DC2 * 7u);
+    BIND(m->dc_post_b, "dc.post.b", 1, post_oc, 1);
+    BIND(m->dc_pqmf_g, "dc.pqmf.g", 2, m->subbands, m->pqmf_taps + 1u);
 
 #undef BIND
-#undef BIND_DDS
 
     free(dir);
     return 0;
@@ -599,28 +425,23 @@ VttsInfo vtts_get_info(const VttsModel *m) {
     memset(&info, 0, sizeof(info));
     if (!m) return info;
     info.sample_rate  = m->sample_rate;
-    info.n_fft        = 1024u;
+    info.n_fft        = m->istft_n_fft;
     info.hop_length   = m->hop_length;
     info.vocab_size   = m->n_vocab;
     info.d_model      = m->hidden_ch;
-    info.d_ff         = m->filter_ch;
-    info.n_enc_blocks = m->n_layers;
-    info.n_dec_blocks = 3u;
+    info.d_ff         = m->hidden_ch * 2u;
+    info.n_enc_blocks = m->tok_layers;
+    info.n_dec_blocks = m->frm_layers;
     info.quant_type   = m->quant_type;
     return info;
-}
-
-void vtts_set_noise_scales(VttsModel *m, float noise_scale, float noise_scale_w) {
-    if (!m) return;
-    if (noise_scale >= 0.0f) m->noise_scale = noise_scale;
-    if (noise_scale_w >= 0.0f) m->noise_scale_w = noise_scale_w;
 }
 
 void vtts_set_flow(VttsModel *m, int enable, float space_scale) {
     if (!m) return;
     m->natural_flow = enable ? 1 : 0;
     if (space_scale >= 0.0f) {
-        m->space_scale = (space_scale > 1.0f) ? 1.0f : space_scale;
+        float clamped = (space_scale > 4.0f) ? 4.0f : space_scale;
+        m->pause_scale = clamped;
     }
 }
 
@@ -631,6 +452,29 @@ void vtts_set_speaker(VttsModel *m, int speaker_id) {
         speaker_id = (int)m->n_speakers - 1;
     }
     m->speaker_id = speaker_id;
+}
+
+static int is_speech_token(int32_t tid) {
+    return tid != VTTS_TOK_PAD &&
+           tid != VTTS_TOK_BOS &&
+           tid != VTTS_TOK_EOS &&
+           tid != VTTS_TOK_SP &&
+           tid != VTTS_TOK_COMMA &&
+           tid != VTTS_TOK_PERIOD;
+}
+
+void vtts_apply_fade(float *pcm, int n_samples, int sample_rate, float fade_ms) {
+    if (!pcm || n_samples <= 1 || sample_rate <= 0 || fade_ms <= 0.0f) return;
+    int fade_len = (int)floorf((float)sample_rate * fade_ms * 0.001f + 0.5f);
+    if (fade_len > n_samples / 2) fade_len = n_samples / 2;
+    if (fade_len <= 0) return;
+
+    const float pi_over_n = (float)M_PI / (float)fade_len;
+    for (int i = 0; i < fade_len; i++) {
+        float gain = 0.5f * (1.0f - cosf(pi_over_n * (float)i));
+        pcm[i] *= gain;
+        pcm[n_samples - 1 - i] *= gain;
+    }
 }
 
 /* ---- Inference Primitives ---- */
@@ -722,213 +566,7 @@ static void gelu_exact_inplace(float *x, size_t n) {
     }
 }
 
-static void leaky_relu_copy(const float *src, float *dst, size_t n, float slope) {
-    for (size_t i = 0; i < n; i++) {
-        float v = src[i];
-        dst[i] = (v > 0.0f) ? v : (slope * v);
-    }
-}
-
-static void leaky_relu_inplace(float *x, size_t n, float slope) {
-    for (size_t i = 0; i < n; i++) {
-        if (x[i] < 0.0f) x[i] *= slope;
-    }
-}
-
-static void fill_deterministic_gaussian(float *out, int n, float temp) {
-    uint32_t state = 123456789u;
-    int i = 0;
-    while (i < n) {
-        state ^= state << 13; state ^= state >> 17; state ^= state << 5;
-        double u1 = ((double)state + 1.0) / 4294967296.0;
-        state ^= state << 13; state ^= state >> 17; state ^= state << 5;
-        double u2 = ((double)state + 1.0) / 4294967296.0;
-        double r = sqrt(-2.0 * log(u1)) * (double)temp;
-        double th = 2.0 * M_PI * u2;
-        out[i] = (float)(r * cos(th));
-        if (i + 1 < n) out[i + 1] = (float)(r * sin(th));
-        i += 2;
-    }
-}
-
-/* ---- 1. Relative-Position Self-Attention (TextEncoder) ---- */
-static void run_rel_self_attn(const float *x, const EncLayerWeights *ly, int L, int D,
-                              float *q, float *k, float *v, float *attn_out, float *out, float *scores) {
-    const int H = 2, hd = D / 2, W = 4;
-    const float inv_s = 1.0f / sqrtf((float)hd);
-    const float *rk = (const float *)ly->rk_w.data; /* [9, hd] */
-    const float *rv = (const float *)ly->rv_w.data; /* [9, hd] */
-
-    run_linear_tv(x, &ly->q_w, &ly->q_b, q, L, D, D);
-    run_linear_tv(x, &ly->k_w, &ly->k_b, k, L, D, D);
-    run_linear_tv(x, &ly->v_w, &ly->v_b, v, L, D, D);
-
-    for (int h = 0; h < H; h++) {
-        int h_off = h * hd;
-        for (int i = 0; i < L; i++) {
-            const float *qi = q + (size_t)i * (size_t)D + (size_t)h_off;
-            float max_s = -1e30f;
-            for (int j = 0; j < L; j++) {
-                const float *kj = k + (size_t)j * (size_t)D + (size_t)h_off;
-                int r = j - i + W;
-                float dot = 0.0f;
-                if (r >= 0 && r <= 2 * W) {
-                    const float *rkr = rk + (size_t)r * (size_t)hd;
-                    for (int d = 0; d < hd; d++) dot += qi[d] * (kj[d] + rkr[d]);
-                } else {
-                    for (int d = 0; d < hd; d++) dot += qi[d] * kj[d];
-                }
-                dot *= inv_s;
-                scores[j] = dot;
-                if (dot > max_s) max_s = dot;
-            }
-            float sum_e = 0.0f;
-            for (int j = 0; j < L; j++) {
-                scores[j] = expf(scores[j] - max_s);
-                sum_e += scores[j];
-            }
-            float inv_sum = 1.0f / sum_e;
-            float *oih = attn_out + (size_t)i * (size_t)D + (size_t)h_off;
-            for (int d = 0; d < hd; d++) oih[d] = 0.0f;
-            for (int j = 0; j < L; j++) {
-                float w = scores[j] * inv_sum;
-                const float *vj = v + (size_t)j * (size_t)D + (size_t)h_off;
-                int r = j - i + W;
-                if (r >= 0 && r <= 2 * W) {
-                    const float *rvr = rv + (size_t)r * (size_t)hd;
-                    for (int d = 0; d < hd; d++) oih[d] += w * (vj[d] + rvr[d]);
-                } else {
-                    for (int d = 0; d < hd; d++) oih[d] += w * vj[d];
-                }
-            }
-        }
-    }
-    run_linear_tv(attn_out, &ly->o_w, &ly->o_b, out, L, D, D);
-}
-
-/* ---- 2. DDSConv + RQS Inverse (SDP) ---- */
-static void run_dds_conv(float *x, const float *g, const DDSLayerWeights *c, int L, int D, float *buf1, float *buf2) {
-    if (g) vtts_add_inplace(x, g, (size_t)L * (size_t)D);
-    static const int dils[3] = {1, 3, 9};
-    for (int l = 0; l < 3; l++) {
-        vtts_conv1d_dw_dilated(x, (const float *)c[l].dw_w.data, (const float *)c[l].dw_b.data, buf1, L, D, 3, dils[l]);
-        vtts_layernorm_affine(buf1, (const float *)c[l].n1_g.data, (const float *)c[l].n1_b.data, L, D, 1e-5f);
-        gelu_exact_inplace(buf1, (size_t)L * (size_t)D);
-        run_linear_tv(buf1, &c[l].pw_w, &c[l].pw_b, buf2, L, D, D);
-        vtts_layernorm_affine(buf2, (const float *)c[l].n2_g.data, (const float *)c[l].n2_b.data, L, D, 1e-5f);
-        gelu_exact_inplace(buf2, (size_t)L * (size_t)D);
-        vtts_add_inplace(x, buf2, (size_t)L * (size_t)D);
-    }
-}
-
-static float rqs_inverse_scalar(float y_in, const float *uw, const float *uh, const float *ud) {
-    const double tb = 5.0;
-    const double min_bw = 1e-3, min_bh = 1e-3, min_d = 1e-3;
-    if ((double)y_in < -tb || (double)y_in > tb) return y_in;
-
-    double w[10], h[10], cw[11], ch[11], deriv[11];
-    double max_w = uw[0], max_h = uh[0];
-    for (int i = 1; i < 10; i++) {
-        if (uw[i] > max_w) max_w = uw[i];
-        if (uh[i] > max_h) max_h = uh[i];
-    }
-    double sw = 0.0, sh = 0.0;
-    for (int i = 0; i < 10; i++) {
-        w[i] = exp((double)uw[i] - max_w); sw += w[i];
-        h[i] = exp((double)uh[i] - max_h); sh += h[i];
-    }
-    cw[0] = 0.0; ch[0] = 0.0;
-    for (int i = 0; i < 10; i++) {
-        w[i] = min_bw + (1.0 - min_bw * 10.0) * (w[i] / sw);
-        h[i] = min_bh + (1.0 - min_bh * 10.0) * (h[i] / sh);
-        cw[i + 1] = cw[i] + w[i];
-        ch[i + 1] = ch[i] + h[i];
-    }
-    for (int i = 0; i <= 10; i++) {
-        cw[i] = (2.0 * tb) * cw[i] - tb;
-        ch[i] = (2.0 * tb) * ch[i] - tb;
-    }
-    cw[0] = -tb; cw[10] = tb;
-    ch[0] = -tb; ch[10] = tb;
-    for (int i = 0; i < 10; i++) {
-        w[i] = cw[i + 1] - cw[i];
-        h[i] = ch[i + 1] - ch[i];
-    }
-
-    double cnst = log(exp(1.0 - min_d) - 1.0);
-    double ud_pad[11];
-    ud_pad[0] = cnst;
-    for (int i = 0; i < 9; i++) ud_pad[i + 1] = (double)ud[i];
-    ud_pad[10] = cnst;
-    for (int i = 0; i <= 10; i++) {
-        double v = ud_pad[i];
-        double sp = (v > 30.0) ? v : ((v < -30.0) ? exp(v) : log1p(exp(v)));
-        deriv[i] = min_d + sp;
-    }
-
-    int bidx = 0;
-    double y = (double)y_in;
-    for (int i = 0; i <= 10; i++) {
-        double loc = ch[i] + ((i == 10) ? 1e-6 : 0.0);
-        if (y >= loc) bidx = i;
-    }
-    if (bidx < 0) bidx = 0;
-    if (bidx > 9) bidx = 9;
-
-    double icw = cw[bidx], ibw = w[bidx];
-    double ich = ch[bidx], ibh = h[bidx];
-    double delta = ibh / ibw;
-    double dk = deriv[bidx], dk1 = deriv[bidx + 1];
-    double dy = y - ich;
-
-    double a = dy * (dk + dk1 - 2.0 * delta) + ibh * (delta - dk);
-    double b = ibh * dk - dy * (dk + dk1 - 2.0 * delta);
-    double c = -delta * dy;
-    double disc = b * b - 4.0 * a * c;
-    if (disc < 0.0) disc = 0.0;
-    double root = (2.0 * c) / (-b - sqrt(disc));
-    return (float)(root * ibw + icw);
-}
-
-/* ---- 3. WaveNet Reverse Coupling Layer ---- */
-static void run_wn_layer(const float *x, const FlowLayerWeights *fl, int T, int H, int wn_layers,
-                         float *cur, float *out, float *xin, float *acts, float *rs, float *col_buf, int max_chunk) {
-    memcpy(cur, x, (size_t)T * (size_t)H * sizeof(float));
-    memset(out, 0, (size_t)T * (size_t)H * sizeof(float));
-
-    for (int l = 0; l < wn_layers; l++) {
-        run_conv1d_chunked(cur, &fl->in_w[l], &fl->in_b[l], xin, T, H, 2 * H, 5, 1, col_buf, max_chunk);
-        for (int t = 0; t < T; t++) {
-            const float *xr = xin + (size_t)t * (size_t)(2 * H);
-            float *ar = acts + (size_t)t * (size_t)H;
-            for (int d = 0; d < H; d++) {
-                float ta = tanhf(xr[d]);
-                float sb = xr[H + d];
-                if (sb >  30.0f) sb =  30.0f;
-                if (sb < -30.0f) sb = -30.0f;
-                float sa = 1.0f / (1.0f + expf(-sb));
-                ar[d] = ta * sa;
-            }
-        }
-        int rso = (l < wn_layers - 1) ? (2 * H) : H;
-        run_linear_tv(acts, &fl->rs_w[l], &fl->rs_b[l], rs, T, H, rso);
-        if (l < wn_layers - 1) {
-            for (int t = 0; t < T; t++) {
-                float *cr = cur + (size_t)t * (size_t)H;
-                float *orr = out + (size_t)t * (size_t)H;
-                const float *rr = rs + (size_t)t * (size_t)(2 * H);
-                for (int d = 0; d < H; d++) {
-                    cr[d]  += rr[d];
-                    orr[d] += rr[H + d];
-                }
-            }
-        } else {
-            vtts_add_inplace(out, rs, (size_t)T * (size_t)H);
-        }
-    }
-}
-
-/* ---- 4. Small-Frame iSTFT (n_fft=16, hop=4) + Polyphase 4-Band PQMF Synthesis (v7) ---- */
+/* ---- 4. Small-Frame iSTFT (n_fft=16, hop=4) + Polyphase 4-Band PQMF Synthesis ---- */
 typedef struct {
     const float *post;
     int F;
@@ -1076,7 +714,7 @@ static void pqmf4_range(int q0, int q1, void *vctx) {
     }
 }
 
-static void run_mb_istft_pqmf_v7(const float *post, int F, const float *pqmf_g,
+static int run_mb_istft_pqmf_v7(const float *post, int F, const float *pqmf_g,
                                  int subbands, int n_fft, int hop, int pqmf_taps,
                                  float *pcm_out) {
     const int n_bins = n_fft / 2 + 1; /* 9 */
@@ -1103,7 +741,7 @@ static void run_mb_istft_pqmf_v7(const float *post, int F, const float *pqmf_g,
     float *env = (float *)malloc((size_t)full_len * sizeof(float));
     if (!sub_wavs || !ola_all || !env) {
         free(sub_wavs); free(ola_all); free(env);
-        return;
+        return -1;
     }
 
     /* Compute window-squared envelope once (identical for all subbands) */
@@ -1143,7 +781,7 @@ static void run_mb_istft_pqmf_v7(const float *post, int F, const float *pqmf_g,
         }
         vtts_parallel_for(sub_len, 256, pqmf4_range, &pctx);
         free(sub_wavs);
-        return;
+        return 0;
     }
 
     const int T_out = sub_len * K;
@@ -1164,6 +802,7 @@ static void run_mb_istft_pqmf_v7(const float *post, int F, const float *pqmf_g,
         pcm_out[t] = clamp_pcm(acc * fK);
     }
     free(sub_wavs);
+    return 0;
 }
 
 /* ---- 4b. BigVGAN Snake Activation & v8 Forward Path (5-Speaker Dual-Rate ConvNeXt + MB-iSTFTNet) ---- */
@@ -1392,9 +1031,8 @@ static int synthesize_ids_v8(const VttsModel *m,
         if (lw < -6.0f) lw = -6.0f;
         if (lw >  5.0f) lw =  5.0f;
         int d = (int)floorf(expf(lw) * lscale + 0.5f);
-        if (d < 1) d = 1;
+        int32_t tid = token_ids[i];
         if (m->natural_flow) {
-            int32_t tid = token_ids[i];
             if (tid == VTTS_TOK_COMMA || tid == VTTS_TOK_PERIOD) {
                 int is_repeat = (i > 0 && (token_ids[i - 1] == VTTS_TOK_COMMA || token_ids[i - 1] == VTTS_TOK_PERIOD));
                 if (is_repeat) {
@@ -1417,6 +1055,8 @@ static int synthesize_ids_v8(const VttsModel *m,
                 }
             }
         }
+        int min_d = is_speech_token(tid) ? VTTS_MIN_PHONEME_FRAMES : 1;
+        if (d < min_d) d = min_d;
         if (d > 128) d = 128;
         w_int[i] = d;
         T += d;
@@ -1586,9 +1226,11 @@ static int synthesize_ids_v8(const VttsModel *m,
     free(h_pad);
     free(col);
 
-    run_mb_istft_pqmf_v7(post, F_pad, (const float *)m->dc_pqmf_g.data,
-                         (int)m->subbands, (int)m->istft_n_fft, (int)m->istft_hop, (int)m->pqmf_taps, pcm);
+    int rc_pqmf = run_mb_istft_pqmf_v7(post, F_pad, (const float *)m->dc_pqmf_g.data,
+                                       (int)m->subbands, (int)m->istft_n_fft, (int)m->istft_hop, (int)m->pqmf_taps, pcm);
     free(post);
+    if (rc_pqmf != 0) { free(pcm); return -1; }
+    vtts_apply_fade(pcm, out_len, (int)m->sample_rate, VTTS_DEFAULT_FADE_MS);
     *out_pcm = pcm;
     *out_samples = out_len;
     return 0;
@@ -1603,366 +1245,215 @@ int vtts_synthesize_ids(const VttsModel *m,
     if (!m || !token_ids || n_tokens <= 0 || !out_pcm || !out_samples) return -1;
     *out_pcm = NULL;
     *out_samples = 0;
-    if (m->version == 8u || m->version == 9u) {
-        return synthesize_ids_v8(m, token_ids, n_tokens, speed, out_pcm, out_samples);
+    return synthesize_ids_v8(m, token_ids, n_tokens, speed, out_pcm, out_samples);
+}
+
+static int synthesize_single_text_chunk(const VttsModel *m,
+                                      const char *utf8_text,
+                                      float speed,
+                                      float **out_pcm,
+                                      int *out_samples) {
+    int cap = (int)strlen(utf8_text) * 16 + 256;
+    int32_t *ids = (int32_t *)malloc((size_t)cap * sizeof(int32_t));
+    if (!ids) return -1;
+    int n_ids = vtts_text_to_ids_v7(utf8_text, ids, cap, 0);
+    if (n_ids <= 0) { free(ids); return -1; }
+    int rc = vtts_synthesize_ids(m, ids, n_ids, speed, out_pcm, out_samples);
+    free(ids);
+    return rc;
+}
+
+static size_t utf8_next_cp(const char *s, uint32_t *out_cp) {
+    const unsigned char *u = (const unsigned char *)s;
+    if (u[0] == 0) { *out_cp = 0; return 0; }
+    if (u[0] < 0x80u) { *out_cp = u[0]; return 1; }
+    if ((u[0] & 0xE0u) == 0xC0u && (u[1] & 0xC0u) == 0x80u) {
+        *out_cp = ((uint32_t)(u[0] & 0x1Fu) << 6) | (uint32_t)(u[1] & 0x3Fu);
+        return 2;
     }
-
-    const int L = n_tokens;
-    const int D = (int)m->inter_ch;
-    const int F = (int)m->filter_ch;
-    const int HALF = D / 2;
-    const int WN = (int)m->wn_layers;
-
-    /* ---- 1. TextEncoder + StochasticDurationPredictor ---- */
-    size_t ep_col_w = (size_t)(F * 3);
-    size_t enc_floats = (size_t)L * (size_t)(12 * D + 2 * F + (int)ep_col_w + 64) + (size_t)L + 4096u;
-    VttsArena enc_arena;
-    if (vtts_arena_init(&enc_arena, enc_floats * sizeof(float)) != 0) return -1;
-
-    float *enc_x   = vtts_arena_alloc_f32(&enc_arena, (size_t)L * (size_t)D);
-    float *q_buf   = vtts_arena_alloc_f32(&enc_arena, (size_t)L * (size_t)D);
-    float *k_buf   = vtts_arena_alloc_f32(&enc_arena, (size_t)L * (size_t)D);
-    float *v_buf   = vtts_arena_alloc_f32(&enc_arena, (size_t)L * (size_t)D);
-    float *at_buf  = vtts_arena_alloc_f32(&enc_arena, (size_t)L * (size_t)D);
-    float *tmp_d   = vtts_arena_alloc_f32(&enc_arena, (size_t)L * (size_t)D);
-    float *tmp_d2  = vtts_arena_alloc_f32(&enc_arena, (size_t)L * (size_t)D);
-    float *ff_buf  = vtts_arena_alloc_f32(&enc_arena, (size_t)L * (size_t)F);
-    float *ep_col  = vtts_arena_alloc_f32(&enc_arena, (size_t)L * ep_col_w);
-    float *stats   = vtts_arena_alloc_f32(&enc_arena, (size_t)L * (size_t)(2 * D));
-    float *scores  = vtts_arena_alloc_f32(&enc_arena, (size_t)L);
-    float *dx      = vtts_arena_alloc_f32(&enc_arena, (size_t)L * (size_t)D);
-    float *z_dp    = vtts_arena_alloc_f32(&enc_arena, (size_t)L * 2u);
-    float *z0_buf  = vtts_arena_alloc_f32(&enc_arena, (size_t)L);
-    float *fh_29   = vtts_arena_alloc_f32(&enc_arena, (size_t)L * 29u);
-    if (!enc_x || !q_buf || !k_buf || !v_buf || !at_buf || !tmp_d || !tmp_d2 || !ff_buf ||
-        !ep_col || !stats || !scores || !dx || !z_dp || !z0_buf || !fh_29) {
-        vtts_arena_free(&enc_arena);
-        return -1;
+    if ((u[0] & 0xF0u) == 0xE0u && (u[1] & 0xC0u) == 0x80u && (u[2] & 0xC0u) == 0x80u) {
+        *out_cp = ((uint32_t)(u[0] & 0x0Fu) << 12) | ((uint32_t)(u[1] & 0x3Fu) << 6) | (uint32_t)(u[2] & 0x3Fu);
+        return 3;
     }
-
-    const float *emb_table = (const float *)m->ep_emb_w.data;
-    const float emb_scale = sqrtf((float)D);
-    for (int i = 0; i < L; i++) {
-        int32_t tid = token_ids[i];
-        if (tid < 0 || tid >= (int32_t)m->n_vocab) tid = 6;
-        const float *src = emb_table + (size_t)tid * (size_t)D;
-        float *dst = enc_x + (size_t)i * (size_t)D;
-        for (int d = 0; d < D; d++) dst[d] = src[d] * emb_scale;
+    if ((u[0] & 0xF8u) == 0xF0u && (u[1] & 0xC0u) == 0x80u && (u[2] & 0xC0u) == 0x80u && (u[3] & 0xC0u) == 0x80u) {
+        *out_cp = ((uint32_t)(u[0] & 0x07u) << 18) | ((uint32_t)(u[1] & 0x3Fu) << 12) |
+                  ((uint32_t)(u[2] & 0x3Fu) << 6)  | (uint32_t)(u[3] & 0x3Fu);
+        return 4;
     }
+    *out_cp = 0xFFFDu;
+    return 1;
+}
 
-    for (int i = 0; i < 6; i++) {
-        run_rel_self_attn(enc_x, &m->ep[i], L, D, q_buf, k_buf, v_buf, at_buf, tmp_d, scores);
-        vtts_add_inplace(enc_x, tmp_d, (size_t)L * (size_t)D);
-        vtts_layernorm_affine(enc_x, (const float *)m->ep[i].n1_g.data, (const float *)m->ep[i].n1_b.data, L, D, 1e-5f);
-
-        run_conv1d_chunked(enc_x, &m->ep[i].f1_w, &m->ep[i].f1_b, ff_buf, L, D, F, 3, 1, ep_col, L);
-        for (size_t k = 0; k < (size_t)L * (size_t)F; k++) if (ff_buf[k] < 0.0f) ff_buf[k] = 0.0f;
-        run_conv1d_chunked(ff_buf, &m->ep[i].f2_w, &m->ep[i].f2_b, tmp_d, L, F, D, 3, 1, ep_col, L);
-        vtts_add_inplace(enc_x, tmp_d, (size_t)L * (size_t)D);
-        vtts_layernorm_affine(enc_x, (const float *)m->ep[i].n2_g.data, (const float *)m->ep[i].n2_b.data, L, D, 1e-5f);
+static float delimiter_pause_ms(uint32_t cp) {
+    switch (cp) {
+        case ',':  return 140.0f;
+        case ';':  return 200.0f;
+        case ':':  return 260.0f;
+        case '.':  return 340.0f;
+        case '!':
+        case '?':  return 380.0f;
+        case '\n': return 450.0f;
+        default:   return 0.0f;
     }
-    run_linear_tv(enc_x, &m->ep_proj_w, &m->ep_proj_b, stats, L, D, 2 * D);
+}
 
-    /* SDP Reverse */
-    run_linear_tv(enc_x, &m->dp_pre_w, &m->dp_pre_b, dx, L, D, D);
-    run_dds_conv(dx, NULL, m->dp_c, L, D, tmp_d, tmp_d2);
-    run_linear_tv(dx, &m->dp_proj_w, &m->dp_proj_b, tmp_d, L, D, D);
-    memcpy(dx, tmp_d, (size_t)L * (size_t)D * sizeof(float));
-
-    fill_deterministic_gaussian(z_dp, L * 2, m->noise_scale_w);
-    const float inv_sqrt_f = 1.0f / sqrtf((float)D);
-    for (int s = 0; s < 3; s++) {
-        for (int i = 0; i < L; i++) {
-            float t0 = z_dp[2 * i];
-            z_dp[2 * i] = z_dp[2 * i + 1];
-            z_dp[2 * i + 1] = t0;
-            z0_buf[i] = z_dp[2 * i];
+static int chunk_has_speakable_content(const char *s, size_t len) {
+    size_t pos = 0;
+    while (pos < len) {
+        uint32_t cp = 0;
+        size_t adv = utf8_next_cp(s + pos, &cp);
+        if (adv == 0 || pos + adv > len) break;
+        pos += adv;
+        if (cp == ' ' || cp == '\t' || cp == '\r' || cp == '\n' ||
+            cp == ',' || cp == ';'  || cp == ':'  || cp == '.'  || cp == '!' || cp == '?' ||
+            cp == '-' || cp == '/'  || cp == '('  || cp == ')'  || cp == '"' || cp == '\'' ||
+            cp == 0x201Cu || cp == 0x201Du || cp == 0x2018u || cp == 0x2019u ||
+            cp == 0x2013u || cp == 0x2014u) {
+            continue;
         }
-        run_linear_tv(z0_buf, &m->dp_f[s].pre_w, &m->dp_f[s].pre_b, q_buf, L, 1, D);
-        run_dds_conv(q_buf, dx, m->dp_f[s].c, L, D, tmp_d, tmp_d2);
-        run_linear_tv(q_buf, &m->dp_f[s].proj_w, &m->dp_f[s].proj_b, fh_29, L, D, 29);
-        for (int i = 0; i < L; i++) {
-            const float *row = fh_29 + (size_t)i * 29u;
-            float uw[10], uh[10];
-            for (int b = 0; b < 10; b++) {
-                uw[b] = row[b] * inv_sqrt_f;
-                uh[b] = row[10 + b] * inv_sqrt_f;
-            }
-            z_dp[2 * i + 1] = rqs_inverse_scalar(z_dp[2 * i + 1], uw, uh, row + 20);
-        }
+        return 1;
     }
-    const float *aff_m = (const float *)m->dp_aff_m.data;
-    const float *aff_ls = (const float *)m->dp_aff_ls.data;
-    float exp_nls0 = expf(-aff_ls[0]);
-
-    int32_t *w_ceil = (int32_t *)malloc((size_t)L * sizeof(int32_t));
-    if (!w_ceil) { vtts_arena_free(&enc_arena); return -1; }
-
-    float lscale = m->length_scale / ((speed < 0.25f) ? 0.25f : speed);
-    int T = 0;
-    for (int i = 0; i < L; i++) {
-        /* Final flip puts old z_dp[2*i+1] into channel 0 */
-        float logw = (z_dp[2 * i + 1] - aff_m[0]) * exp_nls0;
-        if (logw < -10.0f) logw = -10.0f;
-        if (logw >   6.0f) logw =   6.0f;
-        float wf = expf(logw) * lscale;
-        int d;
-        if (m->version == 7u && m->natural_flow) {
-            /* v7 has no intra-phrase TOK_SP: unbiased round(wf) preserves true human cadence */
-            int tid = token_ids[i];
-            d = (int)floorf(wf + 0.5f);
-            if (tid != VTTS_TOK_PAD && d < 1) d = 1;
-        } else if (m->natural_flow) {
-            int tid = token_ids[i];
-            int prev_sp = (i > 0 && token_ids[i - 1] == VTTS_TOK_SP);
-            int next_sp = (i + 1 < L && token_ids[i + 1] == VTTS_TOK_SP);
-            if (tid == VTTS_TOK_BOS && wf > 6.0f) wf = 4.0f;
-            if (tid == VTTS_TOK_SP) {
-                wf *= m->space_scale;
-            } else if (tid == VTTS_TOK_PAD && (prev_sp || next_sp)) {
-                float flank = 0.20f + m->space_scale;
-                if (flank > 1.0f) flank = 1.0f;
-                wf *= flank;
-            }
-            d = (int)floorf(wf + 0.5f);
-            if (tid != VTTS_TOK_PAD && tid != VTTS_TOK_SP && d < 1) d = 1;
-        } else {
-            d = (int)ceilf(wf);
-        }
-        if (d < 0) d = 0;
-        if (d > 128) d = 128;
-        w_ceil[i] = d;
-        T += d;
-    }
-    if (T <= 0) { w_ceil[0] = 1; T = 1; }
-
-    /* ---- 2. Expand Prior + Sample z_p + ResidualCouplingBlock Reverse ---- */
-    float *z_buf = (float *)malloc((size_t)T * (size_t)D * sizeof(float));
-    float *eps_buf = (float *)malloc((size_t)T * (size_t)D * sizeof(float));
-    if (!z_buf || !eps_buf) {
-        free(z_buf); free(eps_buf); free(w_ceil); vtts_arena_free(&enc_arena);
-        return -1;
-    }
-    fill_deterministic_gaussian(eps_buf, T * D, m->noise_scale);
-    int cur_f = 0;
-    for (int i = 0; i < L; i++) {
-        int dur = w_ceil[i];
-        const float *mp_i = stats + (size_t)i * (size_t)(2 * D);
-        const float *lp_i = mp_i + D;
-        for (int k = 0; k < dur; k++) {
-            float *zr = z_buf + (size_t)(cur_f + k) * (size_t)D;
-            const float *er = eps_buf + (size_t)(cur_f + k) * (size_t)D;
-            for (int d = 0; d < D; d++) {
-                float lp = lp_i[d];
-                if (lp < -10.0f) lp = -10.0f;
-                if (lp >   6.0f) lp =   6.0f;
-                zr[d] = mp_i[d] + er[d] * expf(lp);
-            }
-        }
-        cur_f += dur;
-    }
-    free(eps_buf);
-    free(w_ceil);
-    vtts_arena_free(&enc_arena);
-
-    const int FL_CHUNK = 512;
-    size_t fl_floats = (size_t)T * (size_t)(HALF + D * 4 + (2 * D) * 2 + HALF) + (size_t)FL_CHUNK * (size_t)(5 * D) + 4096u;
-    VttsArena fl_arena;
-    if (vtts_arena_init(&fl_arena, fl_floats * sizeof(float)) != 0) { free(z_buf); return -1; }
-
-    float *fl_x0   = vtts_arena_alloc_f32(&fl_arena, (size_t)T * (size_t)HALF);
-    float *fl_h    = vtts_arena_alloc_f32(&fl_arena, (size_t)T * (size_t)D);
-    float *fl_cur  = vtts_arena_alloc_f32(&fl_arena, (size_t)T * (size_t)D);
-    float *fl_out  = vtts_arena_alloc_f32(&fl_arena, (size_t)T * (size_t)D);
-    float *fl_acts = vtts_arena_alloc_f32(&fl_arena, (size_t)T * (size_t)D);
-    float *fl_xin  = vtts_arena_alloc_f32(&fl_arena, (size_t)T * (size_t)(2 * D));
-    float *fl_rs   = vtts_arena_alloc_f32(&fl_arena, (size_t)T * (size_t)(2 * D));
-    float *fl_m    = vtts_arena_alloc_f32(&fl_arena, (size_t)T * (size_t)HALF);
-    float *fl_col  = vtts_arena_alloc_f32(&fl_arena, (size_t)FL_CHUNK * (size_t)(5 * D));
-    if (!fl_x0 || !fl_h || !fl_cur || !fl_out || !fl_acts || !fl_xin || !fl_rs || !fl_m || !fl_col) {
-        vtts_arena_free(&fl_arena); free(z_buf);
-        return -1;
-    }
-
-    for (int s = 0; s < 4; s++) {
-        /* Flip all D channels per frame (matches torch.flip(x, [1])) */
-        for (int t = 0; t < T; t++) {
-            float *zr = z_buf + (size_t)t * (size_t)D;
-            for (int d = 0; d < HALF; d++) {
-                float tmp = zr[d];
-                zr[d] = zr[D - 1 - d];
-                zr[D - 1 - d] = tmp;
-            }
-            memcpy(fl_x0 + (size_t)t * (size_t)HALF, zr, (size_t)HALF * sizeof(float));
-        }
-        run_linear_tv(fl_x0, &m->fl[s].pre_w, &m->fl[s].pre_b, fl_h, T, HALF, D);
-        run_wn_layer(fl_h, &m->fl[s], T, D, WN, fl_cur, fl_out, fl_xin, fl_acts, fl_rs, fl_col, FL_CHUNK);
-        run_linear_tv(fl_out, &m->fl[s].post_w, &m->fl[s].post_b, fl_m, T, D, HALF);
-        for (int t = 0; t < T; t++) {
-            float *z1 = z_buf + (size_t)t * (size_t)D + (size_t)HALF;
-            const float *mr = fl_m + (size_t)t * (size_t)HALF;
-            for (int d = 0; d < HALF; d++) z1[d] -= mr[d];
-        }
-    }
-    vtts_arena_free(&fl_arena);
-
-    /* ---- 3. Generator (v7 MB-iSTFTNet or v5/v6 HiFi-GAN) ---- */
-    int cur_T = T;
-    int cur_C = (int)m->up_init_ch;
-    float *h = (float *)malloc((size_t)cur_T * (size_t)cur_C * sizeof(float));
-    float *col = (float *)malloc(2097152u * sizeof(float)); /* 8 MB fixed chunk scratch */
-    if (!h || !col) { free(h); free(col); free(z_buf); return -1; }
-
-    /* conv_pre: [T, D] -> [T, up_init_ch] (k=7) */
-    int ch_pre = 2097152 / (D * 7);
-    run_conv1d_chunked(z_buf, &m->dc_pre_w, &m->dc_pre_b, h, cur_T, D, cur_C, 7, 1, col, ch_pre);
-    free(z_buf);
-
-    const int n_ups = (m->version == 7u) ? 2 : 3;
-    static const int k_up_rate5[3] = {8, 8, 4};
-    static const int k_up_k5[3]    = {16, 16, 8};
-    static const int k_up_oc5[3]   = {128, 64, 32};
-    static const int k_rb_dil5[3][2] = {{1, 2}, {2, 6}, {3, 12}};
-
-    static const int k_up_rate7[2] = {4, 4};
-    static const int k_up_k7[2]    = {8, 8};
-    static const int k_up_oc7[2]   = {96, 48};
-    static const int k_rb_dil7[3][2] = {{1, 3}, {1, 3}, {1, 3}};
-
-    static const int k_rb_k[3] = {3, 5, 7};
-    const int *up_rate = (m->version == 7u) ? k_up_rate7 : k_up_rate5;
-    const int *up_k    = (m->version == 7u) ? k_up_k7    : k_up_k5;
-    const int *up_oc   = (m->version == 7u) ? k_up_oc7   : k_up_oc5;
-
-    for (int u = 0; u < n_ups; u++) {
-        leaky_relu_inplace(h, (size_t)cur_T * (size_t)cur_C, 0.1f);
-        int next_C = up_oc[u];
-        int next_T = cur_T * up_rate[u]; /* exact since k = 2*u and pad = u/2 */
-        float *h_up = (float *)malloc((size_t)next_T * (size_t)next_C * sizeof(float));
-        if (!h_up) { free(h); free(col); return -1; }
-
-        int ch_up = 2097152 / (up_k[u] * next_C);
-        if (ch_up < 1) ch_up = 1;
-        run_convt1d_chunked(h, &m->dc_up_w[u], &m->dc_up_b[u], h_up, cur_T, cur_C, next_C, up_rate[u], up_k[u], col, ch_up);
-        free(h);
-
-        /* 3 parallel ResBlock2 averaged */
-        size_t n_elem = (size_t)next_T * (size_t)next_C;
-        float *xs  = (float *)calloc(n_elem, sizeof(float));
-        float *rb  = (float *)malloc(n_elem * sizeof(float));
-        float *xt1 = (float *)malloc(n_elem * sizeof(float));
-        float *xt2 = (float *)malloc(n_elem * sizeof(float));
-        if (!xs || !rb || !xt1 || !xt2) {
-            free(xs); free(rb); free(xt1); free(xt2); free(h_up); free(col);
-            return -1;
-        }
-        for (int j = 0; j < 3; j++) {
-            int r = u * 3 + j;
-            int rk = k_rb_k[j];
-            int dil0 = (m->version == 7u) ? k_rb_dil7[j][0] : k_rb_dil5[j][0];
-            int dil1 = (m->version == 7u) ? k_rb_dil7[j][1] : k_rb_dil5[j][1];
-            int ch_rb = 2097152 / (rk * next_C);
-            if (ch_rb < 1) ch_rb = 1;
-            const TensorView *rw0 = &m->dc_rb_w[r][0];
-            const TensorView *rw1 = &m->dc_rb_w[r][1];
-            if (rw0->dtype != VTTS_DTYPE_FP32 && rw1->dtype != VTTS_DTYPE_FP32) {
-                const float *b0 = (const float *)m->dc_rb_b[r][0].data;
-                const float *b1 = (const float *)m->dc_rb_b[r][1].data;
-                if (rw0->dtype == VTTS_DTYPE_INT8_PERCH) {
-                    vtts_conv1d_fused_q8(h_up, (const int8_t *)rw0->data, rw0->scales, b0,
-                                         rb, next_T, next_C, next_C, rk, dil0, 0.1f, 2);
-                } else {
-                    vtts_conv1d_fused_q4(h_up, (const uint8_t *)rw0->data, rw0->scales_f16, b0,
-                                         rb, next_T, next_C, next_C, rk, dil0, 0.1f, 2);
-                }
-                if (rw1->dtype == VTTS_DTYPE_INT8_PERCH) {
-                    vtts_conv1d_fused_q8(rb, (const int8_t *)rw1->data, rw1->scales, b1,
-                                         xt2, next_T, next_C, next_C, rk, dil1, 0.1f, 2);
-                } else {
-                    vtts_conv1d_fused_q4(rb, (const uint8_t *)rw1->data, rw1->scales_f16, b1,
-                                         xt2, next_T, next_C, next_C, rk, dil1, 0.1f, 2);
-                }
-                vtts_add_inplace(xs, xt2, n_elem);
-            } else {
-                memcpy(rb, h_up, n_elem * sizeof(float));
-                int dils[2] = {dil0, dil1};
-                for (int c = 0; c < 2; c++) {
-                    leaky_relu_copy(rb, xt1, n_elem, 0.1f);
-                    run_conv1d_chunked(xt1, &m->dc_rb_w[r][c], &m->dc_rb_b[r][c], xt2, next_T, next_C, next_C, rk, dils[c], col, ch_rb);
-                    vtts_add_inplace(rb, xt2, n_elem);
-                }
-                vtts_add_inplace(xs, rb, n_elem);
-            }
-        }
-        free(rb); free(xt1); free(xt2); free(h_up);
-        const float inv3 = 1.0f / 3.0f;
-        for (size_t i = 0; i < n_elem; i++) xs[i] *= inv3;
-        h = xs;
-        cur_T = next_T;
-        cur_C = next_C;
-    }
-
-    leaky_relu_inplace(h, (size_t)cur_T * (size_t)cur_C, 0.01f);
-    if (m->version == 7u) {
-        /* ReflectionPad1d((1, 0)) + conv_post(48 -> 72, k=7) + 4-band iSTFT(16,4) + 62-tap PQMF */
-        int F_pad = cur_T + 1;
-        float *h_pad = (float *)malloc((size_t)F_pad * (size_t)cur_C * sizeof(float));
-        int post_oc = (int)(m->subbands * (m->istft_n_fft + 2u));
-        float *post = (float *)malloc((size_t)F_pad * (size_t)post_oc * sizeof(float));
-        int out_len = cur_T * (int)m->istft_hop * (int)m->subbands;
-        float *pcm = (float *)malloc((size_t)out_len * sizeof(float));
-        if (!h_pad || !post || !pcm) {
-            free(h_pad); free(post); free(pcm); free(h); free(col);
-            return -1;
-        }
-        const float *ref0 = (cur_T > 1) ? (h + (size_t)cur_C) : h;
-        memcpy(h_pad, ref0, (size_t)cur_C * sizeof(float));
-        memcpy(h_pad + (size_t)cur_C, h, (size_t)cur_T * (size_t)cur_C * sizeof(float));
-        free(h);
-
-        int ch_post = 2097152 / (cur_C * 7);
-        run_conv1d_chunked(h_pad, &m->dc_post_w, &m->dc_post_b, post, F_pad, cur_C, post_oc, 7, 1, col, ch_post);
-        free(h_pad);
-        free(col);
-
-        run_mb_istft_pqmf_v7(post, F_pad, (const float *)m->dc_pqmf_g.data,
-                             (int)m->subbands, (int)m->istft_n_fft, (int)m->istft_hop, (int)m->pqmf_taps, pcm);
-        free(post);
-        *out_pcm = pcm;
-        *out_samples = out_len;
-        return 0;
-    }
-
-    float *pcm = (float *)malloc((size_t)cur_T * sizeof(float));
-    if (!pcm) { free(h); free(col); return -1; }
-    int ch_post = 2097152 / (cur_C * 7);
-    run_conv1d_chunked(h, &m->dc_post_w, NULL, pcm, cur_T, cur_C, 1, 7, 1, col, ch_post);
-    free(h);
-    free(col);
-    for (int i = 0; i < cur_T; i++) pcm[i] = tanhf(pcm[i]);
-
-    *out_pcm = pcm;
-    *out_samples = cur_T;
     return 0;
 }
+
+typedef struct {
+    float *pcm;
+    int n_samples;
+    int pause_samples;
+} VttsChunkAudio;
 
 int vtts_synthesize_text(const VttsModel *m,
                          const char *utf8_text,
                          float speed,
                          float **out_pcm,
                          int *out_samples) {
-    if (!m || !utf8_text) return -1;
-    int cap = (int)strlen(utf8_text) * 16 + 256;
-    int32_t *ids = (int32_t *)malloc((size_t)cap * sizeof(int32_t));
-    if (!ids) return -1;
-    int n_ids = (m->version >= 8u) ? vtts_text_to_ids_v7(utf8_text, ids, cap, 0)
-              : (m->version == 7u) ? vtts_text_to_ids_v7(utf8_text, ids, cap, 1)
-              : (m->version == 6u) ? vtts_text_to_ids_v6(utf8_text, ids, cap, 1)
-                                   : vtts_text_to_ids_v5(utf8_text, ids, cap, 1);
-    if (n_ids <= 0) { free(ids); return -1; }
-    int rc = vtts_synthesize_ids(m, ids, n_ids, speed, out_pcm, out_samples);
-    free(ids);
-    return rc;
+    if (!m || !utf8_text || !out_pcm || !out_samples) return -1;
+    *out_pcm = NULL;
+    *out_samples = 0;
+
+    if (!m->natural_flow) {
+        return synthesize_single_text_chunk(m, utf8_text, speed, out_pcm, out_samples);
+    }
+
+    size_t text_len = strlen(utf8_text);
+    size_t cap_chunks = 8u;
+    size_t n_chunks = 0u;
+    VttsChunkAudio *chunks = (VttsChunkAudio *)calloc(cap_chunks, sizeof(VttsChunkAudio));
+    if (!chunks) return -1;
+
+    size_t chunk_start = 0u;
+    size_t pos = 0u;
+    uint32_t prev_cp = 0u;
+    float pending_pause_ms = 0.0f;
+
+    while (pos <= text_len) {
+        uint32_t cp = 0u;
+        size_t adv = (pos < text_len) ? utf8_next_cp(utf8_text + pos, &cp) : 0u;
+        float delim_ms = (adv > 0u) ? delimiter_pause_ms(cp) : 0.0f;
+
+        /* Do not split numbers on decimal commas or thousands/decimal periods (e.g. 25,5% or 150.000đ) */
+        if ((cp == ',' || cp == '.') && prev_cp >= '0' && prev_cp <= '9') {
+            uint32_t next_cp = 0u;
+            if (pos + adv < text_len) utf8_next_cp(utf8_text + pos + adv, &next_cp);
+            if (next_cp >= '0' && next_cp <= '9') delim_ms = 0.0f;
+        }
+
+        if (adv == 0u || delim_ms > 0.0f) {
+            size_t seg_len = pos - chunk_start;
+            if (chunk_has_speakable_content(utf8_text + chunk_start, seg_len)) {
+                char *sub = (char *)malloc(seg_len + 1u);
+                if (!sub) {
+                    for (size_t k = 0; k < n_chunks; k++) free(chunks[k].pcm);
+                    free(chunks);
+                    return -1;
+                }
+                memcpy(sub, utf8_text + chunk_start, seg_len);
+                sub[seg_len] = '\0';
+
+                float *c_pcm = NULL;
+                int c_samples = 0;
+                int rc = synthesize_single_text_chunk(m, sub, speed, &c_pcm, &c_samples);
+                free(sub);
+                if (rc != 0 || !c_pcm || c_samples <= 0) {
+                    free(c_pcm);
+                    for (size_t k = 0; k < n_chunks; k++) free(chunks[k].pcm);
+                    free(chunks);
+                    return -1;
+                }
+
+                if (n_chunks > 0u && pending_pause_ms > 0.0f) {
+                    float scaled_ms = pending_pause_ms * m->pause_scale;
+                    int p_samp = (int)floorf((float)m->sample_rate * scaled_ms * 0.001f + 0.5f);
+                    if (p_samp < 0) p_samp = 0;
+                    chunks[n_chunks - 1u].pause_samples = p_samp;
+                }
+
+                if (n_chunks == cap_chunks) {
+                    size_t new_cap = cap_chunks * 2u;
+                    VttsChunkAudio *tmp = (VttsChunkAudio *)realloc(chunks, new_cap * sizeof(VttsChunkAudio));
+                    if (!tmp) {
+                        free(c_pcm);
+                        for (size_t k = 0; k < n_chunks; k++) free(chunks[k].pcm);
+                        free(chunks);
+                        return -1;
+                    }
+                    chunks = tmp;
+                    cap_chunks = new_cap;
+                }
+                chunks[n_chunks].pcm = c_pcm;
+                chunks[n_chunks].n_samples = c_samples;
+                chunks[n_chunks].pause_samples = 0;
+                n_chunks++;
+                pending_pause_ms = delim_ms;
+            } else if (n_chunks > 0u && delim_ms > pending_pause_ms) {
+                pending_pause_ms = delim_ms;
+            }
+
+            if (adv == 0u) break;
+            pos += adv;
+            chunk_start = pos;
+            prev_cp = cp;
+            continue;
+        }
+
+        pos += adv;
+        prev_cp = cp;
+    }
+
+    if (n_chunks == 0u) {
+        free(chunks);
+        return synthesize_single_text_chunk(m, utf8_text, speed, out_pcm, out_samples);
+    }
+
+    if (n_chunks == 1u) {
+        *out_pcm = chunks[0].pcm;
+        *out_samples = chunks[0].n_samples;
+        free(chunks);
+        return 0;
+    }
+
+    size_t total_samples = 0u;
+    for (size_t k = 0; k < n_chunks; k++) {
+        total_samples += (size_t)chunks[k].n_samples + (size_t)chunks[k].pause_samples;
+    }
+    float *combined = (float *)calloc(total_samples, sizeof(float));
+    if (!combined) {
+        for (size_t k = 0; k < n_chunks; k++) free(chunks[k].pcm);
+        free(chunks);
+        return -1;
+    }
+
+    size_t offset = 0u;
+    for (size_t k = 0; k < n_chunks; k++) {
+        memcpy(combined + offset, chunks[k].pcm, (size_t)chunks[k].n_samples * sizeof(float));
+        offset += (size_t)chunks[k].n_samples + (size_t)chunks[k].pause_samples;
+        free(chunks[k].pcm);
+    }
+    free(chunks);
+
+    *out_pcm = combined;
+    *out_samples = (int)total_samples;
+    return 0;
 }
 
 static void put_u16_le(uint8_t *p, uint16_t v) {

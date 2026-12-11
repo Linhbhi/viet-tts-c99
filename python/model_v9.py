@@ -19,7 +19,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.utils import weight_norm
 
-from export_bin_v7 import design_pqmf_filters
+from export_bin_v8 import design_pqmf_filters
 from model_v8 import ConvNeXt1D
 from piper_vits import commons
 
@@ -153,6 +153,17 @@ class StaticISTFT16_4(nn.Module):
         return y / env.unsqueeze(0)
 
 
+def reflect_pad1d(x: torch.Tensor, left: int, right: int) -> torch.Tensor:
+    """Pure slice+flip+cat 1D reflection pad (100% XLA TPU & CUDA friendly, bit-exact to F.pad reflect!)."""
+    parts = []
+    if left > 0:
+        parts.append(x[:, :, 1 : left + 1].flip(-1))
+    parts.append(x)
+    if right > 0:
+        parts.append(x[:, :, -right - 1 : -1].flip(-1))
+    return torch.cat(parts, dim=-1) if len(parts) > 1 else x
+
+
 class StaticSTFT(nn.Module):
     """Pure real-valued Conv1d STFT magnitude (100% TPU XLA & CUDA native, zero complex tensors!)."""
 
@@ -179,7 +190,7 @@ class StaticSTFT(nn.Module):
 
     def forward(self, y: torch.Tensor) -> torch.Tensor:
         """y: [B, T] -> mag: [B, n_bins, F]."""
-        yp = F.pad(y.unsqueeze(1), (self.pad, self.pad), mode="reflect")
+        yp = reflect_pad1d(y.unsqueeze(1), self.pad, self.pad)
         re = F.conv1d(yp, self.w_re, stride=self.hop_length)
         im = F.conv1d(yp, self.w_im, stride=self.hop_length)
         return torch.sqrt(re * re + im * im + 1e-7)
@@ -447,7 +458,7 @@ class HarmonicMBiSTFTGeneratorV9(nn.Module):
                 rb = self.resblocks[i * 3 + j](x)
                 xs = rb if xs is None else (xs + rb)
             x = xs / 3.0
-        x = self.conv_post(self.reflection_pad(self.post_act(x)))
+        x = self.conv_post(reflect_pad1d(self.post_act(x), 1, 0))
 
         # Pure real FP32 iSTFT + PQMF (100% TPU XLA & CUDA safe!)
         xf = x.float()

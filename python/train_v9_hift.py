@@ -49,7 +49,6 @@ from model_v9 import (
     StaticMultiResSTFTLoss,
     VietTTSv9,
 )
-from piper_vits.losses import discriminator_loss, feature_loss, generator_loss
 from piper_vits.models import MultiPeriodDiscriminator
 from ref_numpy_v9 import forward_v9_numpy, load_vtts_v9_binary
 from train_v8_distill import (
@@ -61,6 +60,33 @@ from train_v8_distill import (
     build_aligned_teacher_and_v8_ids,
     load_vietnamese_texts,
 )
+
+
+def xla_feature_loss(fmap_r, fmap_g) -> torch.Tensor:
+    """XLA-safe feature matching loss (zero .item() host syncs!)."""
+    loss = fmap_g[0][0].new_zeros((), dtype=torch.float32)
+    for dr, dg in zip(fmap_r, fmap_g):
+        for rl, gl in zip(dr, dg):
+            loss = loss + torch.mean(torch.abs(rl.float().detach() - gl.float()))
+    return loss * 2.0
+
+
+def xla_discriminator_loss(disc_real_outputs, disc_generated_outputs) -> torch.Tensor:
+    """XLA-safe LSGAN discriminator loss (zero .item() host syncs!)."""
+    loss = disc_real_outputs[0].new_zeros((), dtype=torch.float32)
+    for dr, dg in zip(disc_real_outputs, disc_generated_outputs):
+        dr_f = dr.float()
+        dg_f = dg.float()
+        loss = loss + torch.mean((1.0 - dr_f) ** 2) + torch.mean(dg_f ** 2)
+    return loss
+
+
+def xla_generator_loss(disc_outputs) -> torch.Tensor:
+    """XLA-safe LSGAN generator loss (zero .item() host syncs!)."""
+    loss = disc_outputs[0].new_zeros((), dtype=torch.float32)
+    for dg in disc_outputs:
+        loss = loss + torch.mean((1.0 - dg.float()) ** 2)
+    return loss
 
 SAMPLE_RATE = 22050
 HOP_LENGTH = 256
@@ -311,7 +337,7 @@ def build_teacher_pack_v9(
                 log(f"  rendered {len(ac_items)}/{max_acoustic} (dec={len(dec_items)}) | {len(ac_items)/(time.time()-t0):.1f} clips/s")
         del sess
     else:
-        n_workers = min(24, max(2, (os.cpu_count() or 4) // 2))
+        n_workers = min(48, max(2, (os.cpu_count() or 4) // 2))
         log(f"Rendering {len(tasks)} Teacher clips (noise_scale={noise_scale}) across {n_workers} parallel CPU workers...")
         chunk_sz = 128
         chunks = [tasks[i : i + chunk_sz] for i in range(0, len(tasks), chunk_sz)]
@@ -725,7 +751,10 @@ def train_worker(rank: int, cfg: dict[str, Any]) -> None:
             nb += 1
 
         sched_ac.step()
-        if ep == 0 or (ep + 1) % 10 == 0 or (ep + 1) == ac_epochs:
+        if ep == 0:
+            sync_mark()
+            mlog(f"  [S1 compile+ep01] mel_l1={l_mel_acc.item()/nb:.4f} f0_l1={l_f0_acc.item()/nb:.4f} dur_l1={l_dur_acc.item()/nb:.4f} | {time.time()-t_ep:.1f}s (tot {(time.time()-t0)/60:.1f}m)")
+        elif (ep + 1) % 10 == 0 or (ep + 1) == ac_epochs:
             sync_mark()
             mlog(f"  [S1 AC ep {ep+1:02d}/{ac_epochs}] mel_l1={l_mel_acc.item()/nb:.4f} f0_l1={l_f0_acc.item()/nb:.4f} dur_l1={l_dur_acc.item()/nb:.4f} | {time.time()-t_ep:.1f}s (tot {(time.time()-t0)/60:.1f}m)")
 
@@ -801,9 +830,7 @@ def train_worker(rank: int, cfg: dict[str, Any]) -> None:
                 with torch.amp.autocast(amp_dev, dtype=amp_dtype, enabled=use_amp):
                     dr_p, dg_p, _, _ = mpd(y_seg, y_hat.detach())
                     dr_r, dg_r, _, _ = mrd(y_seg, y_hat.detach())
-                    ld_p, _, _ = discriminator_loss(dr_p, dg_p)
-                    ld_r, _, _ = discriminator_loss(dr_r, dg_r)
-                    loss_d = ld_p + ld_r
+                    loss_d = xla_discriminator_loss(dr_p, dg_p) + xla_discriminator_loss(dr_r, dg_r)
                 if sc_d is not None and use_scaler:
                     sc_d.scale(loss_d).backward()
                     sc_d.unscale_(opt_d)
@@ -820,9 +847,9 @@ def train_worker(rank: int, cfg: dict[str, Any]) -> None:
                 with torch.amp.autocast(amp_dev, dtype=amp_dtype, enabled=use_amp):
                     _, dg_p, fr_p, fg_p = mpd(y_seg, y_hat)
                     _, dg_r, fr_r, fg_r = mrd(y_seg, y_hat)
-                    lg_p, _ = generator_loss(dg_p)
-                    lg_r, _ = generator_loss(dg_r)
-                    l_fm = feature_loss(fr_p, fg_p) + feature_loss(fr_r, fg_r)
+                    lg_p = xla_generator_loss(dg_p)
+                    lg_r = xla_generator_loss(dg_r)
+                    l_fm = xla_feature_loss(fr_p, fg_p) + xla_feature_loss(fr_r, fg_r)
                     l_mel = F.l1_loss(y_mel.float(), y_hat_mel.float()) * 45.0
                     l_sub = stft_sub(y_hat_mb, y_mb) * 2.0
                     l_full = stft_full(y_hat, y_seg) * 1.0

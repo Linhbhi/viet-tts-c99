@@ -9,13 +9,128 @@ from typing import Any
 
 import numpy as np
 
-from export_bin import DTYPE_FP32, DTYPE_INT8_PER_CH, VTTS_MAGIC
-from export_bin_v5 import DTYPE_INT4_G32
-from export_bin_v7 import design_pqmf_filters
-from export_bin_v8 import VTTS_VERSION_8, prepare_tensors_v8, write_vtts_v8_binary
-from ref_numpy_v2 import _conv1d_dw_dilated, _layernorm_affine, _linear
-from ref_numpy_v5 import _conv1d_im2col, _convt1d_scatter, _gelu_exact
-from ref_numpy_v7 import _istft_small_np, _pqmf_synthesis_np
+from export_bin_v8 import (
+    DTYPE_FP32,
+    DTYPE_INT4_G32,
+    DTYPE_INT8_PER_CH,
+    VTTS_MAGIC,
+    VTTS_VERSION_8,
+    design_pqmf_filters,
+    prepare_tensors_v8,
+    write_vtts_v8_binary,
+)
+
+
+def _linear(x: np.ndarray, w: np.ndarray, b: np.ndarray | None) -> np.ndarray:
+    return x @ w.T + (b if b is not None else 0.0)
+
+
+def _layernorm_affine(x: np.ndarray, gamma: np.ndarray, beta: np.ndarray, eps: float = 1e-5) -> np.ndarray:
+    mean = np.mean(x, axis=-1, keepdims=True)
+    var = np.mean((x - mean) ** 2, axis=-1, keepdims=True)
+    return ((x - mean) / np.sqrt(var + eps)) * gamma[None, :] + beta[None, :]
+
+
+def _conv1d_dw_dilated(x: np.ndarray, w: np.ndarray, b: np.ndarray, dilation: int = 1) -> np.ndarray:
+    T, D = x.shape
+    K = w.shape[1]
+    pad = (K // 2) * dilation
+    out = np.broadcast_to(b, (T, D)).copy()
+    for k in range(K):
+        shift = k * dilation - pad
+        if shift == 0:
+            out += x * w[:, k][None, :]
+        elif shift > 0:
+            if shift < T:
+                out[: T - shift] += x[shift:] * w[:, k][None, :]
+        else:
+            s = -shift
+            if s < T:
+                out[s:] += x[: T - s] * w[:, k][None, :]
+    return out
+
+
+def _gelu_exact(x: np.ndarray) -> np.ndarray:
+    flat = x.reshape(-1)
+    out = np.empty_like(flat, dtype=np.float32)
+    inv_sqrt2 = 0.7071067811865475
+    for i in range(flat.size):
+        v = float(flat[i])
+        out[i] = 0.5 * v * (1.0 + math.erf(v * inv_sqrt2))
+    return out.reshape(x.shape)
+
+
+def _conv1d_im2col(x: np.ndarray, w_2d: np.ndarray, b: np.ndarray | None, k: int, dilation: int = 1) -> np.ndarray:
+    T, C = x.shape
+    pad = (k // 2) * dilation
+    cols = np.zeros((T, k * C), dtype=np.float32)
+    for ki in range(k):
+        off = ki * dilation - pad
+        if off == 0:
+            cols[:, ki * C : (ki + 1) * C] = x
+        elif off > 0:
+            if T > off:
+                cols[: T - off, ki * C : (ki + 1) * C] = x[off:]
+        else:
+            s = -off
+            if T > s:
+                cols[s:, ki * C : (ki + 1) * C] = x[: T - s]
+    return cols @ w_2d.T + (b if b is not None else 0.0)
+
+
+def _convt1d_scatter(x: np.ndarray, w_2d: np.ndarray, b: np.ndarray, stride: int, k: int) -> np.ndarray:
+    T_in, C_in = x.shape
+    out_c = b.shape[0]
+    pad = (k - stride) // 2
+    T_out = (T_in - 1) * stride - 2 * pad + k
+    cols = (x @ w_2d.T).reshape(T_in, k, out_c)
+    y = np.broadcast_to(b[None, :], (T_out, out_c)).copy()
+    for ki in range(k):
+        t_start = max(0, (pad - ki + stride - 1) // stride)
+        t_end = min(T_in, (T_out - 1 + pad - ki) // stride + 1)
+        if t_start < t_end:
+            pos = np.arange(t_start, t_end) * stride + ki - pad
+            y[pos] += cols[t_start:t_end, ki, :]
+    return y
+
+
+def _istft_small_np(re: np.ndarray, im: np.ndarray, n_fft: int = 16, hop: int = 4) -> np.ndarray:
+    n_bins, F = re.shape
+    out_len = (F - 1) * hop
+    full_len = out_len + n_fft
+    win = (0.5 - 0.5 * np.cos(2.0 * np.pi * np.arange(n_fft) / n_fft)).astype(np.float32)
+    cos_t = np.zeros((n_fft, n_bins), dtype=np.float32)
+    sin_t = np.zeros((n_fft, n_bins), dtype=np.float32)
+    for n in range(n_fft):
+        for k in range(n_bins):
+            scale = (1.0 / n_fft) if (k == 0 or k == n_bins - 1) else (2.0 / n_fft)
+            ang = 2.0 * np.pi * k * n / n_fft
+            cos_t[n, k] = scale * np.cos(ang) * win[n]
+            sin_t[n, k] = scale * np.sin(ang) * win[n]
+
+    y = np.zeros(full_len, dtype=np.float32)
+    env = np.zeros(full_len, dtype=np.float32)
+    win_sq = win * win
+    for t in range(F):
+        pos = t * hop
+        y[pos : pos + n_fft] += cos_t @ re[:, t] - sin_t @ im[:, t]
+        env[pos : pos + n_fft] += win_sq
+    pad = n_fft // 2
+    return (y[pad : pad + out_len] / np.maximum(env[pad : pad + out_len], 1e-8)).astype(np.float32)
+
+
+def _pqmf_synthesis_np(subbands: np.ndarray, g_syn: np.ndarray) -> np.ndarray:
+    K, T_sub = subbands.shape
+    M_plus_1 = g_syn.shape[1]
+    pad = (M_plus_1 - 1) // 2
+    T_out = T_sub * K
+    up = np.zeros((K, T_out), dtype=np.float32)
+    up[:, 0::K] = subbands * float(K)
+    y = np.zeros(T_out, dtype=np.float32)
+    for k in range(K):
+        up_p = np.pad(up[k], (pad, pad))
+        y += np.correlate(up_p, g_syn[k], mode="valid").astype(np.float32)
+    return y
 
 
 def _snake_np(x: np.ndarray, alpha: np.ndarray) -> np.ndarray:
@@ -85,6 +200,86 @@ def load_vtts_v8_binary(path: str | Path) -> tuple[dict[str, Any], dict[str, np.
     return meta, tensors
 
 
+MIN_PHONEME_FRAMES = 2
+DEFAULT_FADE_MS = 8.0
+
+
+def is_speech_token(tid: int) -> bool:
+    return tid not in (0, 1, 2, 3, 4, 5)
+
+
+def apply_fade_np(pcm: np.ndarray, sample_rate: int, fade_ms: float = DEFAULT_FADE_MS) -> np.ndarray:
+    n = len(pcm)
+    if n <= 1 or sample_rate <= 0 or fade_ms <= 0.0:
+        return pcm
+    fade_len = int(math.floor(float(sample_rate) * fade_ms * 0.001 + 0.5))
+    fade_len = min(fade_len, n // 2)
+    if fade_len <= 0:
+        return pcm
+    out = pcm.copy()
+    i = np.arange(fade_len, dtype=np.float64)
+    gain = (0.5 * (1.0 - np.cos(math.pi * i / float(fade_len)))).astype(np.float32)
+    out[:fade_len] *= gain
+    out[n - 1 : n - 1 - fade_len : -1] *= gain
+    return out
+
+
+_DELIM_PAUSE_MS = {
+    ",": 140.0,
+    ";": 200.0,
+    ":": 260.0,
+    ".": 340.0,
+    "!": 380.0,
+    "?": 380.0,
+    "\n": 450.0,
+}
+
+_NON_SPEAKABLE_CHARS = set(" \t\r\n,;:.!?-/()\"'“”‘’–—")
+
+
+def synthesize_text_chunks_np(
+    text: str,
+    sample_rate: int,
+    chunk_fn,
+    pause_scale: float = 1.0,
+) -> np.ndarray:
+    chunks: list[tuple[np.ndarray, int]] = []
+    n = len(text)
+    chunk_start = 0
+    pending_pause_ms = 0.0
+
+    for pos in range(n + 1):
+        ch = text[pos] if pos < n else ""
+        delim_ms = _DELIM_PAUSE_MS.get(ch, 0.0) if pos < n else 0.0
+        if ch in (",", ".") and pos > 0 and pos + 1 < n and "0" <= text[pos - 1] <= "9" and "0" <= text[pos + 1] <= "9":
+            delim_ms = 0.0
+
+        if pos == n or delim_ms > 0.0:
+            seg = text[chunk_start:pos]
+            if any(c not in _NON_SPEAKABLE_CHARS for c in seg):
+                c_pcm = chunk_fn(seg)
+                if chunks and pending_pause_ms > 0.0:
+                    p_samp = max(0, int(math.floor(float(sample_rate) * (pending_pause_ms * pause_scale) * 0.001 + 0.5)))
+                    prev_pcm, _ = chunks[-1]
+                    chunks[-1] = (prev_pcm, p_samp)
+                chunks.append((c_pcm, 0))
+                pending_pause_ms = delim_ms
+            elif chunks and delim_ms > pending_pause_ms:
+                pending_pause_ms = delim_ms
+            chunk_start = pos + 1
+
+    if not chunks:
+        return chunk_fn(text)
+    if len(chunks) == 1:
+        return chunks[0][0]
+    parts: list[np.ndarray] = []
+    for c_pcm, p_samp in chunks:
+        parts.append(c_pcm)
+        if p_samp > 0:
+            parts.append(np.zeros(p_samp, dtype=np.float32))
+    return np.concatenate(parts, axis=0)
+
+
 def apply_punctuation_pauses(
     token_ids: list[int],
     w_int: np.ndarray,
@@ -146,6 +341,9 @@ def forward_v8_numpy(
     w_int = np.clip(np.floor(wf + 0.5).astype(np.int32), 1, 128)
     if natural_flow:
         w_int = apply_punctuation_pauses(token_ids, w_int, lscale)
+    for i, tid in enumerate(token_ids):
+        if is_speech_token(int(tid)) and w_int[i] < MIN_PHONEME_FRAMES:
+            w_int[i] = MIN_PHONEME_FRAMES
     T = int(np.sum(w_int))
 
     # 3. Length Regulator + Intra-Phoneme Phase [pos, 1-pos, sin(pi*pos), cos(pi*pos)]
@@ -206,7 +404,8 @@ def forward_v8_numpy(
         phase = math.pi * np.sin(x_phs)
         sub_wavs[b] = _istft_small_np(spec * np.cos(phase), spec * np.sin(phase), n_fft=n_fft, hop=istft_hop)
     y = _pqmf_synthesis_np(sub_wavs, tensors["dc.pqmf.g"])
-    return np.clip(y, -1.0, 1.0).astype(np.float32)
+    y = np.clip(y, -1.0, 1.0).astype(np.float32)
+    return apply_fade_np(y, int(meta["sample_rate"]), DEFAULT_FADE_MS)
 
 
 def generate_random_vtts_v8(

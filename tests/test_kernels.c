@@ -174,10 +174,30 @@ static void test_snake_parity(void) {
     printf("[PASS] Snake SIMD parity verified: max_diff=%.2e\n", max_diff);
 }
 
+static void test_fade_edges(void) {
+    float buf[512];
+    for (int i = 0; i < 512; i++) buf[i] = 1.0f;
+    vtts_apply_fade(buf, 512, 22050, 8.0f);
+    if (fabsf(buf[0]) > 1e-6f || fabsf(buf[511]) > 1e-6f || fabsf(buf[256] - 1.0f) > 1e-6f) {
+        fprintf(stderr, "[FAIL] Fade edge check failed: b0=%g b256=%g b511=%g\n", buf[0], buf[256], buf[511]);
+        exit(1);
+    }
+    /* Short buffer (< 2 * fade_len) must not overlap or NaN */
+    float tiny[10];
+    for (int i = 0; i < 10; i++) tiny[i] = 1.0f;
+    vtts_apply_fade(tiny, 10, 22050, 8.0f);
+    if (fabsf(tiny[0]) > 1e-6f || fabsf(tiny[9]) > 1e-6f || tiny[5] <= 0.8f) {
+        fprintf(stderr, "[FAIL] Short fade check failed\n");
+        exit(1);
+    }
+    printf("[PASS] Raised-cosine fade test (8ms @ 22050Hz + short buffer verified)\n");
+}
+
 int main(void) {
     test_simd_vs_scalar();
     test_snake_parity();
     test_loader_fuzz();
     test_wav_edge_cases();
+    test_fade_edges();
     return 0;
 }

@@ -34,13 +34,15 @@ void vtts_free(VttsModel *model);
 /** Inspect loaded model metadata. */
 VttsInfo vtts_get_info(const VttsModel *model);
 
-/** Override v5/v6 VITS noise scales (negative value leaves the header default unchanged). */
-void vtts_set_noise_scales(VttsModel *model, float noise_scale, float noise_scale_w);
+/**
+ * Note on concurrency: setters (vtts_set_speaker, vtts_set_flow)
+ * mutate the VttsModel handle and must not race with synthesis on the same handle.
+ * Parallel kernel execution inside synthesis is serialized safely across threads.
+ */
 
 /**
- * Configure natural Vietnamese phrase-flow duration rounding (enabled by default for v6).
- * Replaces ceil(w) quantization inflation with round(w) and tightens inter-syllable
- * [blank, SP, blank] gaps by space_scale (default 0.35) while preserving comma/period pauses.
+ * Configure natural Vietnamese punctuation pauses and pause scaling (enabled by default).
+ * space_scale scales tiered punctuation pauses (negative value leaves the scale unchanged).
  */
 void vtts_set_flow(VttsModel *model, int enable, float space_scale);
 
@@ -64,6 +66,9 @@ int vtts_synthesize_text(const VttsModel *model,
 
 /** Write float32 PCM audio to a standard 16-bit mono WAV file. */
 int vtts_write_wav(const char *path, const float *pcm, int n_samples, int sample_rate);
+
+/** Apply raised-cosine fade-in and fade-out (e.g. 8.0 ms) to a PCM buffer in-place. */
+void vtts_apply_fade(float *pcm, int n_samples, int sample_rate, float fade_ms);
 
 #ifdef __cplusplus
 }

@@ -38,7 +38,7 @@ static double now_sec(void) {
 }
 
 static void usage(const char *prog) {
-    fprintf(stderr, "Usage: %s <model.vtts> <vietnamese_text> [-o out.wav] [-s|--speaker 0..4] [--speed 1.0] [--noise-scale 0.45] [--noise-w 0.25] [--space-scale 0.35] [--raw-timing] [--hpf 0] [--raw out.f32]\n", prog);
+    fprintf(stderr, "Usage: %s <model.vtts> <vietnamese_text> [-o out.wav] [-s|--speaker 0..4] [--speed 1.0] [--space-scale 1.0] [--raw-timing] [--hpf 0] [--raw out.f32]\n", prog);
 }
 
 int main(int argc, char **argv) {
@@ -52,8 +52,6 @@ int main(int argc, char **argv) {
     const char *wav_path = "out.wav";
     const char *raw_path = NULL;
     float speed = 1.0f;
-    float noise_scale = -1.0f;
-    float noise_w = -1.0f;
     float space_scale = -1.0f;
     int raw_timing = 0;
     int speaker_id = 0;
@@ -66,10 +64,6 @@ int main(int argc, char **argv) {
             speaker_id = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--speed") == 0 && i + 1 < argc) {
             speed = (float)atof(argv[++i]);
-        } else if (strcmp(argv[i], "--noise-scale") == 0 && i + 1 < argc) {
-            noise_scale = (float)atof(argv[++i]);
-        } else if (strcmp(argv[i], "--noise-w") == 0 && i + 1 < argc) {
-            noise_w = (float)atof(argv[++i]);
         } else if (strcmp(argv[i], "--space-scale") == 0 && i + 1 < argc) {
             space_scale = (float)atof(argv[++i]);
         } else if (strcmp(argv[i], "--raw-timing") == 0) {
@@ -93,9 +87,6 @@ int main(int argc, char **argv) {
     }
 
     VttsInfo info = vtts_get_info(model);
-    if (noise_scale >= 0.0f || noise_w >= 0.0f) {
-        vtts_set_noise_scales(model, noise_scale, noise_w);
-    }
     if (raw_timing) {
         vtts_set_flow(model, 0, -1.0f);
     } else if (space_scale >= 0.0f) {

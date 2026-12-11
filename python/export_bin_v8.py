@@ -25,17 +25,75 @@ from pathlib import Path
 
 import numpy as np
 
-from export_bin import DTYPE_FP32, DTYPE_INT8_PER_CH, VTTS_MAGIC, _align_up, quantize_int8_per_channel
-from export_bin_v5 import (
-    DTYPE_INT4_G32,
-    _conv1d_k1,
-    _conv1d_to_im2col,
-    _convt1d_to_linear,
-    quantize_int4_g32,
-)
-from export_bin_v7 import design_pqmf_filters
-
+VTTS_MAGIC = b"VTTS"
 VTTS_VERSION_8 = 8
+DTYPE_FP32 = 0
+DTYPE_INT8_PER_CH = 1
+DTYPE_INT4_G32 = 2
+ALIGN = 64
+
+
+def _align_up(offset: int, align: int = ALIGN) -> int:
+    return (offset + align - 1) & ~(align - 1)
+
+
+def quantize_int8_per_channel(weight_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Symmetric per-output-channel INT8 quantization: w_fp32 ~= w_q8 * scale[:, None]."""
+    assert weight_2d.ndim == 2
+    w = weight_2d.astype(np.float32)
+    max_abs = np.max(np.abs(w), axis=1)
+    scales = np.where(max_abs > 1e-8, max_abs / 127.0, 1.0).astype(np.float32)
+    q = np.clip(np.round(w / scales[:, None]), -127, 127).astype(np.int8)
+    return q, scales
+
+
+def quantize_int4_g32(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Symmetric 4-bit group-32 quantization (range [-7, +7] stored as +8 in split lo/hi nibbles + FP16 scales)."""
+    assert arr.ndim == 2 and (arr.shape[1] % 32) == 0, f"Invalid shape for Q4_G32: {arr.shape}"
+    oc, ic = arr.shape
+    ng = ic // 32
+    g = arr.reshape(oc, ng, 32).astype(np.float32)
+    amax = np.max(np.abs(g), axis=-1)
+    scales_f16 = (amax / 7.0).astype(np.float16)
+    scales_f32 = scales_f16.astype(np.float32)
+    safe_s = np.where(scales_f32 > 1e-12, scales_f32, 1.0)
+    q = np.clip(np.rint(g / safe_s[:, :, None]), -7, 7).astype(np.int16)
+    q = np.where(scales_f32[:, :, None] > 1e-12, q, 0)
+    u = (q + 8).astype(np.uint8)
+    packed = (u[:, :, :16] & 0x0F) | ((u[:, :, 16:] & 0x0F) << 4)
+    return np.ascontiguousarray(packed.reshape(oc, ic // 2)), np.ascontiguousarray(scales_f16.view(np.uint16))
+
+
+def _conv1d_to_im2col(w: np.ndarray) -> np.ndarray:
+    """[out_c, in_c, K] -> [out_c, K * in_c] in [k, in_c] layout."""
+    assert w.ndim == 3
+    oc, ic, k = w.shape
+    return np.ascontiguousarray(w.transpose(0, 2, 1).reshape(oc, k * ic), dtype=np.float32)
+
+
+def _convt1d_to_linear(w: np.ndarray) -> np.ndarray:
+    """PyTorch ConvTranspose1d [in_c, out_c, K] -> [K * out_c, in_c] in [k, out_c] row layout."""
+    assert w.ndim == 3
+    ic, oc, k = w.shape
+    return np.ascontiguousarray(w.transpose(2, 1, 0).reshape(k * oc, ic), dtype=np.float32)
+
+
+def design_pqmf_filters(
+    subbands: int = 4, taps: int = 62, cutoff_ratio: float = 0.142, beta: float = 9.0
+) -> tuple[np.ndarray, np.ndarray]:
+    """Design exact Kaiser-windowed cosine-modulated PQMF analysis/synthesis filters [K, taps+1]."""
+    m = taps
+    n = np.arange(m + 1, dtype=np.float64)
+    h = np.sinc(cutoff_ratio * (n - m / 2.0)) * cutoff_ratio
+    h = h * np.kaiser(m + 1, beta)
+    h = h / np.sum(h)
+
+    k = np.arange(subbands, dtype=np.float64)[:, None]
+    arg = (2.0 * k + 1.0) * np.pi / (2.0 * subbands) * (n[None, :] - m / 2.0)
+    phase = ((-1.0) ** k) * (np.pi / 4.0)
+    h_analysis = (2.0 * h[None, :] * np.cos(arg + phase)).astype(np.float32)
+    g_synthesis = (2.0 * h[None, :] * np.cos(arg - phase)).astype(np.float32)
+    return np.ascontiguousarray(h_analysis), np.ascontiguousarray(g_synthesis)
 
 
 def _export_convnext(raw: dict[str, np.ndarray], src: str, dst: str, out: dict[str, np.ndarray]) -> None:

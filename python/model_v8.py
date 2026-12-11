@@ -18,8 +18,70 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.utils import remove_weight_norm, weight_norm
 
-from model_v7 import PQMF
+from export_bin_v8 import design_pqmf_filters
 from piper_vits import commons
+
+
+class PQMF(nn.Module):
+    """Fixed analytical 62-tap Kaiser-windowed 4-band PQMF (verified 59.85 dB PR SNR)."""
+
+    def __init__(self, subbands: int = 4, taps: int = 62, cutoff_ratio: float = 0.142, beta: float = 9.0):
+        super().__init__()
+        self.subbands = subbands
+        self.taps = taps
+        h_ana, g_syn = design_pqmf_filters(subbands=subbands, taps=taps, cutoff_ratio=cutoff_ratio, beta=beta)
+        self.register_buffer("analysis_filter", torch.from_numpy(h_ana).unsqueeze(1))
+        self.register_buffer("synthesis_filter", torch.from_numpy(g_syn).unsqueeze(0))
+        self.register_buffer("pqmf_g", torch.from_numpy(g_syn))
+        self.pad_fn = nn.ConstantPad1d(taps // 2, 0.0)
+
+    def analysis(self, x: torch.Tensor) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            return F.conv1d(self.pad_fn(x.float()), self.analysis_filter, stride=self.subbands)
+
+    def synthesis(self, x: torch.Tensor) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            xf = x.float()
+            B, K, T_sub = xf.shape
+            up = torch.zeros(B, K, T_sub * K, device=xf.device, dtype=torch.float32)
+            up[:, :, 0::K] = xf * float(K)
+            return F.conv1d(self.pad_fn(up), self.synthesis_filter)
+
+
+class MultiResolutionSTFTLoss(nn.Module):
+    """Multi-resolution STFT loss on PQMF subbands (Kawamura et al., ICASSP 2023)."""
+
+    def __init__(
+        self,
+        fft_sizes: tuple[int, ...] = (384, 683, 171),
+        hop_sizes: tuple[int, ...] = (30, 60, 10),
+        win_lengths: tuple[int, ...] = (150, 300, 60),
+    ):
+        super().__init__()
+        self.fft_sizes = fft_sizes
+        self.hop_sizes = hop_sizes
+        self.win_lengths = win_lengths
+        for i, wl in enumerate(win_lengths):
+            self.register_buffer(f"win_{i}", torch.hann_window(wl))
+
+    def _stft_mag(self, x: torch.Tensor, n_fft: int, hop: int, wl: int, win: torch.Tensor) -> torch.Tensor:
+        x_stft = torch.stft(x, n_fft=n_fft, hop_length=hop, win_length=wl, window=win, return_complex=True)
+        return torch.sqrt(torch.clamp(x_stft.real ** 2 + x_stft.imag ** 2, min=1e-7))
+
+    def forward(self, y_mb_hat: torch.Tensor, y_mb: torch.Tensor) -> torch.Tensor:
+        with torch.amp.autocast("cuda", enabled=False):
+            yh = y_mb_hat.float().reshape(-1, y_mb_hat.shape[-1])
+            yt = y_mb.float().reshape(-1, y_mb.shape[-1])
+            sc_loss = 0.0
+            mag_loss = 0.0
+            for i, (fs, hs, wl) in enumerate(zip(self.fft_sizes, self.hop_sizes, self.win_lengths)):
+                win = getattr(self, f"win_{i}")
+                mh = self._stft_mag(yh, fs, hs, wl, win)
+                mt = self._stft_mag(yt, fs, hs, wl, win)
+                sc = torch.norm(mt - mh, p="fro", dim=(-2, -1)) / (torch.norm(mt, p="fro", dim=(-2, -1)) + 1e-7)
+                sc_loss = sc_loss + sc.mean()
+                mag_loss = mag_loss + F.l1_loss(torch.log(mh), torch.log(mt))
+            return (sc_loss + mag_loss) / float(len(self.fft_sizes))
 
 
 class Snake1d(nn.Module):

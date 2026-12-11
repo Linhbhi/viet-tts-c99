@@ -4,7 +4,7 @@
 
 Offline 5-speaker Vietnamese Text-to-Speech engine written in pure **C99** with zero external runtime dependencies beyond `libc`, `libm`, and optional POSIX `pthreads`.
 
-- **Stripped CLI binary:** `~196 KB` (ARM64 NEON)
+- **Stripped CLI binary:** `~131 KB` (ARM64 NEON)
 - **Model size (5 speakers, 22,050 Hz):** `1.12 MB` (`Q4`) / `1.46 MB` (`Q4Q8`) / `1.71 MB` (`Q8`) / `5.80 MB` (`FP32`)
 - **CPU speed (4 threads):** `~14.6x–17.9x realtime` (`RTF ~0.056–0.069`) with `viet_tts_v8_q8` (`~15.5x–15.8x` with `q4q8`) — measured on a budget **OPPO A15s** (8× ARM Cortex-A53 @ 2.3/1.8 GHz, ARMv8.0-A without `sdot`, `load` ~1–3 ms via `mmap`)
 - **Targets:** Linux/macOS/Android (ARM64 NEON, x86-64 AVX2, portable scalar) and WebAssembly (`wasm32` SIMD128)
@@ -76,6 +76,8 @@ make scalar   # portable scalar reference build/vtts-scalar
 make wasm     # build build/vtts.js + build/vtts.wasm (requires Emscripten emcc)
 ```
 
+> **Platform notes:** On Windows, build via **WSL2** or **MSYS2 MinGW64** (MSVC is not supported directly due to POSIX `pthreads` and `clock_gettime`). On macOS Apple Silicon, if `make native` rejects `-march=native` on older Apple Clang, use `make`.
+
 ### 2. Synthesize Speech (CLI)
 
 Download a `.vtts` file from [Releases](https://github.com/Linhbhi/viet-tts-c99/releases/tag/v1.0.0), then run:
@@ -89,7 +91,7 @@ CLI options:
 - `-s`, `--speaker <0..4>` — select speaker ID (`0`=Ngọc Lan, `1`=Minh Anh, `2`=Quang Huy, `3`=Thu Hà, `4`=Yến Nhi)
 - `-o <path>` — output 16-bit mono WAV path (default: `out.wav`, `-` to skip writing WAV)
 - `--speed <float>` — speaking speed multiplier (default: `1.0`)
-- `--space-scale <float>` — inter-syllable pause scaling (default: `0.35`)
+- `--space-scale <float>` — punctuation pause multiplier (default: `1.0`)
 - `--raw-timing` — disable phrase-flow duration rounding
 - `--hpf <hz>` — optional Butterworth 2nd-order high-pass filter cutoff in Hz (default: `0`, disabled)
 - `--raw <path>` — dump raw `float32` PCM samples
@@ -100,7 +102,7 @@ CLI options:
 make test
 ```
 
-Runs 6 verification stages: G2P parity (34 Vietnamese test cases across Python and C99), UBSan SIMD/scalar/loader-fuzz/WAV kernel tests, and end-to-end numerical parity + speed benchmarks.
+Runs 4 verification stages: G2P parity (35 Vietnamese test cases across Python and C99), UBSan SIMD/scalar/loader-fuzz/WAV/fade kernel tests, and end-to-end numerical parity + speed benchmarks (`v8` release and `v9`).
 
 ---
 
@@ -140,7 +142,7 @@ For WebAssembly or embedded buffers, use `vtts_load_buffer(data, size)` and see 
 1. **Frontend ([`csrc/g2p_vi.c`](csrc/g2p_vi.c)):** Pure C99 UTF-8 NFC/NFD Vietnamese text normalizer (integers up to 12 digits, decimals, `%`, `đ`) and phonemic syllable parser (`Onset + Medial + Nucleus + Coda + Tone`) with fused rounded nuclei (`oa, oă, oe, uâ, uê, uy, uyê, uơ`).
 2. **Acoustic & Duration Backbone ([`python/model_v8.py`](python/model_v8.py)):** Token-context ConvNeXt (`3` blocks, `k=5`, `D=128`) → depthwise-separable duration head → length regulator with 4-channel intra-phoneme phase → frame-rate ConvNeXt (`5` blocks, `k=7`, `D=128`) → `192`-ch latent `z_hat` (`~1.45M` total parameters, no flow or transformer self-attention at inference).
 3. **Vocoder & PQMF Synthesis:** Speaker-conditioned MB-iSTFTNet with BigVGAN `Snake1d` activations, 2 upsampling stages (`[4, 4]`), 4-band iSTFT (`n_fft=16`, `hop=4`), and a 62-tap Kaiser PQMF synthesis filterbank producing `22,050 Hz` audio.
-4. **C99 Runtime ([`csrc/ops.c`](csrc/ops.c), [`csrc/vtts.c`](csrc/vtts.c), [`csrc/istft.c`](csrc/istft.c)):** Memory-mapped `.vtts` loader (`64`-byte aligned tensors, LayerNorm and LayerScale folded at export), static workspace allocation, Radix-2 iSTFT, and 5 compile-time backends selected via preprocessor macros (`arm64-neon-sdot`, `arm64-neon-i8`, `x86_64-avx2-i8`, `wasm-simd128-i8`, `portable-scalar` — use `make native` on x86-64 to enable AVX2).
+4. **C99 Runtime ([`csrc/ops.c`](csrc/ops.c), [`csrc/vtts.c`](csrc/vtts.c), [`csrc/istft.c`](csrc/istft.c)):** Memory-mapped `.vtts` loader (`64`-byte aligned tensors), 4-band direct `n_fft=16` iSTFT + 62-tap polyphase PQMF synthesis (plus Radix-2 iSTFT in `istft.c`), persistent spin-wait POSIX pthread pool, and 5 compile-time backends selected via preprocessor macros (`arm64-neon-sdot`, `arm64-neon-i8`, `x86_64-avx2-i8`, `wasm-simd128-i8`, `portable-scalar` — use `make native` on x86-64 to enable AVX2).
 
 ---
 

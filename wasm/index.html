@@ -227,7 +227,7 @@
         <button class="preset-btn" data-spk="0" data-text="Tôi không biết, hôm nay trời mát mẻ và rất đẹp, nhưng tôi vẫn chưa quyết định sẽ đi đâu.">North F (Ngọc Lan)</button>
         <button class="preset-btn" data-spk="2" data-text="Trí tuệ nhân tạo chạy thuần bằng ngôn ngữ lập trình C99, không cần thư viện ngoài.">North M (Quang Huy)</button>
         <button class="preset-btn" data-spk="4" data-text="Chào bạn, tôi là giọng miền Nam, hôm nay thời tiết thành phố rất đẹp và dễ chịu.">South F (Yến Nhi)</button>
-        <button class="preset-btn" data-spk="3" data-text="Giá sản phẩm hôm nay là 150000đ, giảm 25% đến hết ngày 10 tháng 12 năm 2026.">Numbers &amp; %</button>
+        <button class="preset-btn" data-spk="3" data-text="Giá sản phẩm hôm nay là 150.000đ, giảm 25% đến hết ngày 10 tháng 12 năm 2026.">Numbers &amp; %</button>
       </div>
 
       <div class="actions">
@@ -254,6 +254,8 @@
     let ModuleRef = null;
     let lastWavBlob = null;
     let lastAudioUrl = null;
+    let fetchGen = 0;
+    let modelReady = false;
     const statusEl = document.getElementById("status");
     const speakBtn = document.getElementById("speakBtn");
     const dlBtn = document.getElementById("dlBtn");
@@ -313,28 +315,41 @@
 
     function loadBytesIntoWasm(bytes, label) {
       const ptr = ModuleRef._vtts_wasm_alloc(bytes.length);
+      if (!ptr) {
+        modelReady = false;
+        speakBtn.disabled = true;
+        setStatus(`Out of WASM memory loading ${label}`);
+        return;
+      }
       ModuleRef.HEAPU8.set(bytes, ptr);
       const t0 = performance.now();
       const rc = ModuleRef._vtts_wasm_init(ptr, bytes.length);
       const ms = (performance.now() - t0).toFixed(1);
       if (rc !== 0) {
+        modelReady = false;
+        speakBtn.disabled = true;
         setStatus(`Failed to load model: ${label}`);
         return;
       }
       ModuleRef._vtts_wasm_set_speaker(parseInt(speakerSelect.value, 10) || 0);
+      modelReady = true;
       speakBtn.disabled = false;
       setStatus(`Loaded ${label} (${(bytes.length / 1e6).toFixed(2)} MB) in ${ms} ms @ ${ModuleRef._vtts_wasm_sample_rate()} Hz`, true);
     }
 
     async function fetchModel(url) {
+      const myGen = ++fetchGen;
+      modelReady = false;
       speakBtn.disabled = true;
       setStatus(`Fetching ${url}...`);
       try {
         const resp = await fetch(url);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const bytes = new Uint8Array(await resp.arrayBuffer());
+        if (myGen !== fetchGen) return;
         loadBytesIntoWasm(bytes, url.split("/").pop());
       } catch (err) {
+        if (myGen !== fetchGen) return;
         setStatus(`Could not auto-fetch preset (${err.message}). Pick a local .vtts file instead.`);
       }
     }
@@ -351,7 +366,9 @@
     document.getElementById("modelFile").addEventListener("change", async (e) => {
       const file = e.target.files[0];
       if (!file || !ModuleRef) return;
+      const myGen = ++fetchGen;
       const bytes = new Uint8Array(await file.arrayBuffer());
+      if (myGen !== fetchGen) return;
       loadBytesIntoWasm(bytes, file.name);
     });
 
@@ -363,48 +380,57 @@
     });
 
     speakBtn.addEventListener("click", () => {
-      if (!ModuleRef) return;
+      if (!ModuleRef || !modelReady) return;
       const text = document.getElementById("text").value.trim();
       if (!text) return;
       const speed = parseFloat(document.getElementById("speed").value) || 1.0;
       const spk = parseInt(speakerSelect.value, 10) || 0;
-      let textPtr = 0;
-      try {
-        ModuleRef._vtts_wasm_set_speaker(spk);
+      speakBtn.disabled = true;
+      setStatus("Synthesizing...");
+      requestAnimationFrame(() => setTimeout(() => {
+        let textPtr = 0;
+        try {
+          ModuleRef._vtts_wasm_set_speaker(spk);
 
-        const enc = new TextEncoder().encode(text + "\0");
-        textPtr = ModuleRef._vtts_wasm_alloc(enc.length);
-        ModuleRef.HEAPU8.set(enc, textPtr);
+          const enc = new TextEncoder().encode(text + "\0");
+          textPtr = ModuleRef._vtts_wasm_alloc(enc.length);
+          if (!textPtr) throw new Error("Out of WASM memory");
+          ModuleRef.HEAPU8.set(enc, textPtr);
 
-        const t0 = performance.now();
-        const nSamples = ModuleRef._vtts_wasm_synthesize(textPtr, speed);
-        const ms = (performance.now() - t0).toFixed(1);
-        ModuleRef._vtts_wasm_free(textPtr);
-        textPtr = 0;
+          const t0 = performance.now();
+          const nSamples = ModuleRef._vtts_wasm_synthesize(textPtr, speed);
+          const msNum = performance.now() - t0;
+          const ms = msNum.toFixed(1);
+          ModuleRef._vtts_wasm_free(textPtr);
+          textPtr = 0;
 
-        if (nSamples <= 0) {
-          setStatus("Synthesis failed.");
-          return;
+          if (nSamples <= 0) {
+            setStatus("Synthesis failed.");
+            return;
+          }
+          const sr = ModuleRef._vtts_wasm_sample_rate();
+          const pcmPtr = ModuleRef._vtts_wasm_pcm_ptr();
+          const pcm = new Float32Array(ModuleRef.HEAPF32.buffer, pcmPtr, nSamples).slice();
+          const dur = sr > 0 ? (nSamples / sr) : 0;
+          const rtf = (dur > 0 && msNum > 0) ? ((msNum / 1000) / dur) : 0;
+          const rtfStr = rtf > 0 ? `RTF=${rtf.toFixed(4)} (${(1 / rtf).toFixed(1)}x realtime)` : "RTF=0.0000";
+          setStatus(`Speaker ${spk} | ${dur.toFixed(2)}s audio in ${ms} ms | ${rtfStr}`, true);
+
+          drawWaveform(pcm);
+          lastWavBlob = encodeWav(pcm, sr);
+          if (lastAudioUrl) URL.revokeObjectURL(lastAudioUrl);
+          lastAudioUrl = URL.createObjectURL(lastWavBlob);
+          player.src = lastAudioUrl;
+          player.hidden = false;
+          player.play().catch(() => {});
+          dlBtn.disabled = false;
+        } catch (err) {
+          if (textPtr) ModuleRef._vtts_wasm_free(textPtr);
+          setStatus(`Synthesis error: ${err.message}`);
+        } finally {
+          speakBtn.disabled = !modelReady;
         }
-        const sr = ModuleRef._vtts_wasm_sample_rate();
-        const pcmPtr = ModuleRef._vtts_wasm_pcm_ptr();
-        const pcm = new Float32Array(ModuleRef.HEAPF32.buffer, pcmPtr, nSamples).slice();
-        const dur = nSamples / sr;
-        const rtf = (parseFloat(ms) / 1000) / dur;
-        setStatus(`Speaker ${spk} | ${dur.toFixed(2)}s audio in ${ms} ms | RTF=${rtf.toFixed(4)} (${(1 / rtf).toFixed(1)}x realtime)`, true);
-
-        drawWaveform(pcm);
-        lastWavBlob = encodeWav(pcm, sr);
-        if (lastAudioUrl) URL.revokeObjectURL(lastAudioUrl);
-        lastAudioUrl = URL.createObjectURL(lastWavBlob);
-        player.src = lastAudioUrl;
-        player.hidden = false;
-        player.play().catch(() => {});
-        dlBtn.disabled = false;
-      } catch (err) {
-        if (textPtr) ModuleRef._vtts_wasm_free(textPtr);
-        setStatus(`Synthesis error: ${err.message}`);
-      }
+      }, 0));
     });
 
     dlBtn.addEventListener("click", () => {

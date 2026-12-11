@@ -10,14 +10,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "python"))
 
-from g2p_vi_v5 import text_to_ids_v5  # noqa: E402
-from g2p_vi_v6 import text_to_ids_v6, text_to_ids_v7  # noqa: E402
+from g2p_vi_v6 import text_to_ids_v7  # noqa: E402
 
 TEST_CASES = [
     "Xin chào Việt Nam!",
     "Hôm nay là ngày 8 tháng 12 năm 2026.",
     "Nguyễn Hoàng Quân đi học Toán ở Hà Nội.",
     "Giá 250000đ giảm 25,5%, giếng nước quê tôi thật mát.",
+    "Giá 150.000đ và 1.000.000đ, giảm 0.125%, nhiệt độ -5 độ C, 20-11, 1.500.000,5đ.",
     "Gì thế này? Gìn giữ bản sắc văn hóa dân tộc.",
     "Nghĩ ngợi, nghiêng ngả, khuỷu tay, ngoằn ngoèo, khuya rồi.",
     "Hoà bình và hòa bình, thuở xưa, huơ tay, tuyển sinh, luật pháp.",
@@ -69,7 +69,7 @@ def check_version(bin_path: Path, ver: str, py_fn, cli_args: list[str]) -> None:
 
     mismatches = 0
     for idx, (text, c_line) in enumerate(zip(TEST_CASES, c_lines)):
-        py_ids = py_fn(text, add_blank=True)
+        py_ids = py_fn(text, add_blank=False)
         c_ids = [int(x) for x in c_line.split()] if c_line.strip() else []
         if py_ids != c_ids:
             mismatches += 1
@@ -84,9 +84,7 @@ def check_version(bin_path: Path, ver: str, py_fn, cli_args: list[str]) -> None:
 
 def main() -> None:
     bin_path = ROOT / "build" / "test_g2p_cli"
-    check_version(bin_path, "v5", text_to_ids_v5, [])
-    check_version(bin_path, "v6", text_to_ids_v6, ["--v6"])
-    check_version(bin_path, "v7", text_to_ids_v7, ["--v7"])
+    check_version(bin_path, "v8/v9", text_to_ids_v7, [])
 
 
 if __name__ == "__main__":

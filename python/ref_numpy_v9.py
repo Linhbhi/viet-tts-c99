@@ -9,13 +9,26 @@ from typing import Any
 
 import numpy as np
 
-from export_bin import DTYPE_FP32, DTYPE_INT8_PER_CH, VTTS_MAGIC
-from export_bin_v5 import DTYPE_INT4_G32
+from export_bin_v8 import DTYPE_FP32, DTYPE_INT4_G32, DTYPE_INT8_PER_CH, VTTS_MAGIC
 from export_bin_v9 import VTTS_VERSION_9
-from ref_numpy_v2 import _conv1d_dw_dilated, _layernorm_affine, _linear
-from ref_numpy_v5 import _conv1d_im2col, _convt1d_scatter, _gelu_exact
-from ref_numpy_v7 import _istft_small_np, _pqmf_synthesis_np
-from ref_numpy_v8 import _convnext_np, _snake_np, apply_punctuation_pauses
+from ref_numpy_v8 import (
+    DEFAULT_FADE_MS,
+    MIN_PHONEME_FRAMES,
+    _conv1d_dw_dilated,
+    _conv1d_im2col,
+    _convnext_np,
+    _convt1d_scatter,
+    _gelu_exact,
+    _istft_small_np,
+    _layernorm_affine,
+    _linear,
+    _pqmf_synthesis_np,
+    _snake_np,
+    apply_fade_np,
+    apply_punctuation_pauses,
+    is_speech_token,
+    synthesize_text_chunks_np,
+)
 
 
 def _sinusoidal_pe_np(L: int, D: int) -> np.ndarray:
@@ -168,6 +181,9 @@ def forward_v9_numpy(
     w_int = np.clip(np.floor(wf + 0.5).astype(np.int32), 1, 128)
     if natural_flow:
         w_int = apply_punctuation_pauses(token_ids, w_int, lscale)
+    for i, tid in enumerate(token_ids):
+        if is_speech_token(int(tid)) and w_int[i] < MIN_PHONEME_FRAMES:
+            w_int[i] = MIN_PHONEME_FRAMES
     T = int(np.sum(w_int))
 
     # 3. Length regulator + 4-ch phase
@@ -247,4 +263,5 @@ def forward_v9_numpy(
         phs = math.pi * np.sin(post[:, b, n_bins:])
         sub_wavs[b] = _istft_small_np((mag * np.cos(phs)).T, (mag * np.sin(phs)).T, n_fft=n_fft, hop=hop_i)
     pcm = _pqmf_synthesis_np(sub_wavs, tensors["dc.pqmf.g"])
-    return np.clip(pcm, -1.0, 1.0).astype(np.float32)
+    pcm = np.clip(pcm, -1.0, 1.0).astype(np.float32)
+    return apply_fade_np(pcm, int(meta["sample_rate"]), DEFAULT_FADE_MS)

@@ -273,175 +273,20 @@ static void number_to_words_vi(StrBuf *sb, uint64_t num) {
     }
 }
 
-/* ---- Phoneme Tables (MUST match python/g2p_vi.py order exactly) ---- */
+/* ---- Vietnamese Text Normalization ---- */
 
-static const char *k_onsets[] = {
-    "ngh", "ch", "gh", "gi", "kh", "ng", "nh", "ph", "qu", "th", "tr",
-    "b", "c", "d", "\xC4\x91", "g", "h", "k", "l", "m", "n", "p", "r", "s", "t", "v", "x",
-    "f", "j", "w", "z",
-};
-static const int k_num_onsets = (int)(sizeof(k_onsets) / sizeof(k_onsets[0]));
-
-static const char *k_nuclei[] = {
-    "i\xC3\xAAu", "y\xC3\xAAu", "u\xC3\xB4i", "\xC6\xB0\xC6\xA1i", "\xC6\xB0\xC6\xA1u",
-    "i\xC3\xAA", "y\xC3\xAA", "ia", "ya", "u\xC3\xB4", "ua", "\xC6\xB0\xC6\xA1", "\xC6\xB0" "a",
-    "ai", "ao", "au", "ay", "\xC3\xA2u", "\xC3\xA2y", "eo", "\xC3\xAAu", "iu",
-    "oi", "\xC3\xB4i", "\xC6\xA1i", "ui", "\xC6\xB0i", "\xC6\xB0u", "yu",
-    "a", "\xC4\x83", "\xC3\xA2", "e", "\xC3\xAA", "i", "o", "\xC3\xB4", "\xC6\xA1", "u", "\xC6\xB0", "y",
-};
-static const int k_num_nuclei = (int)(sizeof(k_nuclei) / sizeof(k_nuclei[0]));
-
-static const char *k_codas[] = {"ch", "ng", "nh", "c", "k", "m", "n", "p", "t"};
-static const int k_num_codas = (int)(sizeof(k_codas) / sizeof(k_codas[0]));
-
-static int find_str(const char *s, const char **table, int n) {
-    for (int i = 0; i < n; i++) {
-        if (strcmp(s, table[i]) == 0) return i;
-    }
-    return -1;
+static int is_ascii_digit(uint32_t cp) {
+    return cp >= '0' && cp <= '9';
 }
 
-static int str_starts_with(const char *s, const char *prefix) {
-    size_t plen = strlen(prefix);
-    return strncmp(s, prefix, plen) == 0;
-}
-
-static int str_ends_with(const char *s, const char *suffix) {
-    size_t slen = strlen(s);
-    size_t suflen = strlen(suffix);
-    if (slen < suflen) return 0;
-    return strcmp(s + slen - suflen, suffix) == 0;
-}
-
-static int parse_syllable_to_ids(const char *word, int32_t *out, int max_out) {
-    /* Strip tone from UTF-8 word */
-    char toneless[128];
-    int tlen = 0;
-    uint8_t tone = 1;
-
-    const char *p = word;
-    while (*p != '\0') {
-        uint32_t cp = 0;
-        int n = utf8_decode(p, &cp);
-        if (n <= 0) break;
-        p += n;
-
-        uint32_t base = cp;
-        uint8_t t = 1;
-        if (vi_lookup_vowel(cp, &base, &t)) {
-            if (t != 1) tone = t;
-            cp = base;
-        }
-        char enc[8];
-        int en = utf8_encode(cp, enc);
-        if (tlen + en + 1 >= (int)sizeof(toneless)) return 0;
-        memcpy(toneless + tlen, enc, (size_t)en);
-        tlen += en;
-    }
-    toneless[tlen] = '\0';
-    if (tlen == 0) return 0;
-
-    /* 1. Match onset (longest-first) */
-    int onset_idx = -1;
-    char rest[128];
-    strcpy(rest, toneless);
-    for (int i = 0; i < k_num_onsets; i++) {
-        if (str_starts_with(toneless, k_onsets[i])) {
-            onset_idx = i;
-            strcpy(rest, toneless + strlen(k_onsets[i]));
-            break;
-        }
-    }
-
-    /* Special rule for 'gi' (onset index 3) */
-    if (onset_idx == 3) {
-        if (rest[0] == '\0' || find_str(rest, k_codas, k_num_codas) >= 0) {
-            char tmp[128];
-            tmp[0] = 'i';
-            strcpy(tmp + 1, rest);
-            strcpy(rest, tmp);
-        } else if (str_starts_with(rest, "\xC3\xAA")) { /* ê */
-            char tmp[128];
-            tmp[0] = 'i';
-            strcpy(tmp + 1, rest);
-            strcpy(rest, tmp);
-        }
-    }
-
-    /* 2. Match medial /w/ (when onset != 'qu', index 8) */
-    int has_medial_w = 0;
-    if (onset_idx != 8) {
-        uint32_t c0 = 0, c1 = 0;
-        int n0 = utf8_decode(rest, &c0);
-        if (n0 > 0 && rest[n0] != '\0') {
-            utf8_decode(rest + n0, &c1);
-            if (c0 == 'o' && (c1 == 'a' || c1 == 0x0103 || c1 == 'e')) {
-                has_medial_w = 1;
-                memmove(rest, rest + n0, strlen(rest + n0) + 1);
-            } else if (c0 == 'u' && (c1 == 0x00E2 || c1 == 0x00EA || c1 == 'y' || c1 == 0x01A1)) {
-                has_medial_w = 1;
-                memmove(rest, rest + n0, strlen(rest + n0) + 1);
-            }
-        }
-    }
-
-    /* 3. Match coda from end (longest-first) */
-    int coda_idx = -1;
-    char nucleus[128];
-    strcpy(nucleus, rest);
-    size_t rlen = strlen(rest);
-    for (int i = 0; i < k_num_codas; i++) {
-        size_t clen = strlen(k_codas[i]);
-        if (rlen > clen && str_ends_with(rest, k_codas[i])) {
-            coda_idx = i;
-            memcpy(nucleus, rest, rlen - clen);
-            nucleus[rlen - clen] = '\0';
-            break;
-        }
-    }
-
-    /* 4. Validate nucleus */
-    int nuc_idx = find_str(nucleus, k_nuclei, k_num_nuclei);
-    int written = 0;
-    if (nuc_idx >= 0) {
-        if (onset_idx >= 0 && written < max_out) out[written++] = VTTS_ONSET_BASE + onset_idx;
-        if (has_medial_w && written < max_out)   out[written++] = VTTS_TOK_MEDIAL_W;
-        if (written < max_out)                   out[written++] = VTTS_NUCLEUS_BASE + nuc_idx;
-        if (coda_idx >= 0 && written < max_out)  out[written++] = VTTS_CODA_BASE + coda_idx;
-        if (written < max_out)                   out[written++] = VTTS_TONE_BASE + (int32_t)(tone - 1);
-        return written;
-    }
-
-    /* Fallback: ASCII letters */
-    const char *q = toneless;
-    while (*q != '\0' && written < max_out) {
-        uint32_t cp = 0;
-        int n = utf8_decode(q, &cp);
-        if (n <= 0) break;
-        q += n;
-        if (cp >= 'a' && cp <= 'z') {
-            out[written++] = VTTS_CHAR_BASE + (int32_t)(cp - 'a');
-        } else {
-            out[written++] = VTTS_TOK_UNK;
-        }
-    }
-    if (written == 0 && max_out > 0) {
-        out[written++] = VTTS_TOK_UNK;
-    }
-    return written;
-}
-
-int vtts_text_to_ids(const char *text, int32_t *out_ids, int max_ids, int add_bos_eos) {
-    if (!text || !out_ids || max_ids <= 0) return -1;
-
-    /* 1. Decode to lowercase NFC codepoints */
+/* Shared UTF-8 normalization & word splitting (1:1 parity with normalize_vietnamese_text in python/g2p_vi.py). */
+static int normalize_text_to_words(const char *text, char **out_buf, char ***out_words, int *out_n_words) {
     int max_cps = (int)strlen(text) + 16;
     uint32_t *cps = (uint32_t *)malloc((size_t)max_cps * sizeof(uint32_t));
     if (!cps) return -1;
     int n_cps = utf8_to_lower_nfc_cps(text, cps, max_cps);
     if (n_cps < 0) { free(cps); return -1; }
 
-    /* 2. Normalize text into UTF-8 buffer (expand numbers, %, standalone đ, punctuation) */
     int norm_cap = n_cps * 16 + 256;
     char *norm_buf = (char *)malloc((size_t)norm_cap);
     if (!norm_buf) { free(cps); return -1; }
@@ -452,18 +297,33 @@ int vtts_text_to_ids(const char *text, int32_t *out_ids, int max_ids, int add_bo
     while (i < n_cps) {
         uint32_t cp = cps[i];
 
-        if (cp >= '0' && cp <= '9') {
+        if (is_ascii_digit(cp)) {
             int j = i;
-            while (j < n_cps && cps[j] >= '0' && cps[j] <= '9') j++;
-            int dlen = j - i;
-            if (dlen <= 12) {
+            while (j < n_cps && is_ascii_digit(cps[j])) j++;
+            int init_j = j;
+            int grp_end = j;
+            int total_digits = j - i;
+            if (total_digits <= 3 && cps[i] != '0') {
+                int p = j;
+                while (p + 3 < n_cps && cps[p] == '.' &&
+                       is_ascii_digit(cps[p + 1]) && is_ascii_digit(cps[p + 2]) && is_ascii_digit(cps[p + 3]) &&
+                       (p + 4 >= n_cps || !is_ascii_digit(cps[p + 4]))) {
+                    p += 4;
+                    total_digits += 3;
+                }
+                if (p > j) grp_end = p;
+            }
+            j = grp_end;
+            if (total_digits <= 12) {
                 uint64_t val = 0;
-                for (int k = i; k < j; k++) val = val * 10ULL + (uint64_t)(cps[k] - '0');
+                for (int k = i; k < grp_end; k++) {
+                    if (cps[k] != '.') val = val * 10ULL + (uint64_t)(cps[k] - '0');
+                }
                 number_to_words_vi(&sb, val);
-                if (j + 1 < n_cps && (cps[j] == ',' || cps[j] == '.') &&
-                    cps[j + 1] >= '0' && cps[j + 1] <= '9') {
+                if (j + 1 < n_cps && (cps[j] == ',' || (grp_end == init_j && cps[j] == '.')) &&
+                    is_ascii_digit(cps[j + 1])) {
                     int k = j + 1;
-                    while (k < n_cps && cps[k] >= '0' && cps[k] <= '9') k++;
+                    while (k < n_cps && is_ascii_digit(cps[k])) k++;
                     append_word(&sb, "phẩy");
                     for (int m = j + 1; m < k; m++) {
                         append_word(&sb, k_digits[cps[m] - '0']);
@@ -472,11 +332,27 @@ int vtts_text_to_ids(const char *text, int32_t *out_ids, int max_ids, int add_bo
                 }
                 sb_append_str(&sb, " ");
             } else {
-                for (int k = i; k < j; k++) append_word(&sb, k_digits[cps[k] - '0']);
+                for (int k = i; k < grp_end; k++) {
+                    if (cps[k] != '.') append_word(&sb, k_digits[cps[k] - '0']);
+                }
                 sb_append_str(&sb, " ");
             }
             i = j;
             continue;
+        }
+
+        if (cp == '-' && i + 1 < n_cps && is_ascii_digit(cps[i + 1])) {
+            int allow_neg = (i == 0);
+            if (!allow_neg) {
+                uint32_t prev = cps[i - 1];
+                allow_neg = (prev == ' ' || prev == '\t' || prev == '\r' || prev == '\n' ||
+                             prev == '(' || prev == ',' || prev == ';' || prev == ':');
+            }
+            if (allow_neg) {
+                sb_append_str(&sb, " âm ");
+                i++;
+                continue;
+            }
         }
 
         if (cp == '%') {
@@ -518,8 +394,6 @@ int vtts_text_to_ids(const char *text, int32_t *out_ids, int max_ids, int add_bo
     free(cps);
     if (sb.overflow) { free(norm_buf); return -1; }
 
-    /* 3. Tokenize normalized whitespace-separated words */
-    /* Collect word pointers first so we can look ahead for punctuation */
     int max_words = sb.len / 2 + 16;
     char **words = (char **)malloc((size_t)max_words * sizeof(char *));
     if (!words) { free(norm_buf); return -1; }
@@ -534,45 +408,14 @@ int vtts_text_to_ids(const char *text, int32_t *out_ids, int max_ids, int add_bo
         if (*p == ' ') { *p = '\0'; p++; }
     }
 
-    int out_len = 0;
-    if (add_bos_eos) {
-        if (out_len >= max_ids) { free(words); free(norm_buf); return -1; }
-        out_ids[out_len++] = VTTS_TOK_BOS;
-    }
-
-    for (int w = 0; w < n_words; w++) {
-        if (strcmp(words[w], ",") == 0) {
-            if (out_len >= max_ids) { free(words); free(norm_buf); return -1; }
-            out_ids[out_len++] = VTTS_TOK_COMMA;
-            continue;
-        }
-        if (strcmp(words[w], ".") == 0) {
-            if (out_len >= max_ids) { free(words); free(norm_buf); return -1; }
-            out_ids[out_len++] = VTTS_TOK_PERIOD;
-            continue;
-        }
-
-        int written = parse_syllable_to_ids(words[w], out_ids + out_len, max_ids - out_len);
-        out_len += written;
-
-        if (w + 1 < n_words && strcmp(words[w + 1], ",") != 0 && strcmp(words[w + 1], ".") != 0) {
-            if (out_len >= max_ids) { free(words); free(norm_buf); return -1; }
-            out_ids[out_len++] = VTTS_TOK_SP;
-        }
-    }
-
-    if (add_bos_eos) {
-        if (out_len >= max_ids) { free(words); free(norm_buf); return -1; }
-        out_ids[out_len++] = VTTS_TOK_EOS;
-    }
-
-    free(words);
-    free(norm_buf);
-    return out_len;
+    *out_buf = norm_buf;
+    *out_words = words;
+    *out_n_words = n_words;
+    return 0;
 }
 
 /* ============================================================================
- * VietTTS-C99 v5 Phonemic Tone-Attached G2P (1:1 parity with python/g2p_vi_v5.py)
+ * VietTTS-C99 Rounded-Nucleus Phonemic G2P (v8/v9; 1:1 parity with python/g2p_vi_v6.py)
  * ============================================================================ */
 
 typedef struct {
@@ -580,7 +423,6 @@ typedef struct {
     int canon_id;
 } StrIdEntry;
 
-/* Onsets v5: 8..35 ("b","ch","d","đ","f","g","gi","h","j","k","kh","l","m","n","ng","nh","p","ph","qu","r","s","t","th","tr","v","w","x","z") */
 static const StrIdEntry k_v5_raw_onsets[] = {
     {"ngh", 8 + 14}, {"ch", 8 + 1}, {"gh", 8 + 5}, {"gi", 8 + 6}, {"kh", 8 + 10},
     {"ng",  8 + 14}, {"nh", 8 + 15}, {"ph", 8 + 17}, {"qu", 8 + 18}, {"th", 8 + 22}, {"tr", 8 + 23},
@@ -591,7 +433,6 @@ static const StrIdEntry k_v5_raw_onsets[] = {
 };
 static const int k_v5_num_raw_onsets = (int)(sizeof(k_v5_raw_onsets) / sizeof(k_v5_raw_onsets[0]));
 
-/* Codas v5: 36..45 ("c","ch","m","n","ng","nh","p","t","_i","_u") */
 static const StrIdEntry k_v5_raw_codas[] = {
     {"ch", 36 + 1}, {"ng", 36 + 4}, {"nh", 36 + 5},
     {"c",  36 + 0}, {"k",  36 + 0}, {"m",  36 + 2},
@@ -601,161 +442,11 @@ static const int k_v5_num_raw_codas = (int)(sizeof(k_v5_raw_codas) / sizeof(k_v5
 #define V5_CODA_GLIDE_I (36 + 8)
 #define V5_CODA_GLIDE_U (36 + 9)
 
-/* 14 canonical nuclei: a(0), ă(1), â(2), e(3), ê(4), i(5), o(6), ô(7), ơ(8), u(9), ư(10), iê(11), uô(12), ươ(13) */
 typedef struct {
     const char *raw;
     int nuc_idx;
     int glide_id; /* 0 if none */
 } RhymeVowelEntry;
-
-static const RhymeVowelEntry k_v5_rhyme_vowels[] = {
-    {"i\xC3\xAAu", 11, V5_CODA_GLIDE_U},           /* iêu */
-    {"y\xC3\xAAu", 11, V5_CODA_GLIDE_U},           /* yêu */
-    {"u\xC3\xB4i", 12, V5_CODA_GLIDE_I},           /* uôi */
-    {"\xC6\xB0\xC6\xA1i", 13, V5_CODA_GLIDE_I},    /* ươi */
-    {"\xC6\xB0\xC6\xA1u", 13, V5_CODA_GLIDE_U},    /* ươu */
-    {"i\xC3\xAA", 11, 0}, {"y\xC3\xAA", 11, 0}, {"ia", 11, 0}, {"ya", 11, 0},
-    {"u\xC3\xB4", 12, 0}, {"ua", 12, 0},
-    {"\xC6\xB0\xC6\xA1", 13, 0}, {"\xC6\xB0" "a", 13, 0},
-    {"ai", 0, V5_CODA_GLIDE_I},
-    {"ay", 1, V5_CODA_GLIDE_I},
-    {"ao", 0, V5_CODA_GLIDE_U},
-    {"au", 1, V5_CODA_GLIDE_U},
-    {"\xC3\xA2u", 2, V5_CODA_GLIDE_U},             /* âu */
-    {"\xC3\xA2y", 2, V5_CODA_GLIDE_I},             /* ây */
-    {"eo", 3, V5_CODA_GLIDE_U},
-    {"\xC3\xAAu", 4, V5_CODA_GLIDE_U},             /* êu */
-    {"iu", 5, V5_CODA_GLIDE_U},
-    {"yu", 5, V5_CODA_GLIDE_U},
-    {"oi", 6, V5_CODA_GLIDE_I},
-    {"\xC3\xB4i", 7, V5_CODA_GLIDE_I},             /* ôi */
-    {"\xC6\xA1i", 8, V5_CODA_GLIDE_I},             /* ơi */
-    {"ui", 9, V5_CODA_GLIDE_I},
-    {"\xC6\xB0i", 10, V5_CODA_GLIDE_I},            /* ưi */
-    {"\xC6\xB0u", 10, V5_CODA_GLIDE_U},            /* ưu */
-    {"a", 0, 0}, {"\xC4\x83", 1, 0}, {"\xC3\xA2", 2, 0},
-    {"e", 3, 0}, {"\xC3\xAA", 4, 0},
-    {"i", 5, 0}, {"y", 5, 0},
-    {"o", 6, 0}, {"\xC3\xB4", 7, 0}, {"\xC6\xA1", 8, 0},
-    {"u", 9, 0}, {"\xC6\xB0", 10, 0},
-};
-static const int k_v5_num_rhyme_vowels = (int)(sizeof(k_v5_rhyme_vowels) / sizeof(k_v5_rhyme_vowels[0]));
-
-static int parse_syllable_v5_c(const char *word, int32_t *out, int max_out) {
-    char toneless[128];
-    int tlen = 0;
-    uint8_t tone = 1;
-
-    const char *p = word;
-    while (*p != '\0') {
-        uint32_t cp = 0;
-        int n = utf8_decode(p, &cp);
-        if (n <= 0) break;
-        p += n;
-        uint32_t base = cp;
-        uint8_t t = 1;
-        if (vi_lookup_vowel(cp, &base, &t)) {
-            if (t != 1) tone = t;
-            cp = base;
-        }
-        char enc[8];
-        int en = utf8_encode(cp, enc);
-        if (tlen + en + 1 >= (int)sizeof(toneless)) return 0;
-        memcpy(toneless + tlen, enc, (size_t)en);
-        tlen += en;
-    }
-    toneless[tlen] = '\0';
-    if (tlen == 0) return 0;
-
-    int onset_id = 0;
-    int is_gi = 0, is_qu = 0;
-    char rest[128];
-    strcpy(rest, toneless);
-    for (int i = 0; i < k_v5_num_raw_onsets; i++) {
-        if (str_starts_with(toneless, k_v5_raw_onsets[i].raw)) {
-            onset_id = k_v5_raw_onsets[i].canon_id;
-            is_gi = (onset_id == 8 + 6);
-            is_qu = (onset_id == 8 + 18);
-            strcpy(rest, toneless + strlen(k_v5_raw_onsets[i].raw));
-            break;
-        }
-    }
-
-    if (is_gi) {
-        int rest_is_coda = 0;
-        for (int i = 0; i < k_v5_num_raw_codas; i++) {
-            if (strcmp(rest, k_v5_raw_codas[i].raw) == 0) { rest_is_coda = 1; break; }
-        }
-        if (rest[0] == '\0' || rest_is_coda || str_starts_with(rest, "\xC3\xAA")) {
-            char tmp[128];
-            tmp[0] = 'i';
-            strcpy(tmp + 1, rest);
-            strcpy(rest, tmp);
-        }
-    }
-
-    int has_medial_w = 0;
-    if (!is_qu) {
-        uint32_t c0 = 0, c1 = 0;
-        int n0 = utf8_decode(rest, &c0);
-        if (n0 > 0 && rest[n0] != '\0') {
-            utf8_decode(rest + n0, &c1);
-            if (c0 == 'o' && (c1 == 'a' || c1 == 0x0103 || c1 == 'e')) {
-                has_medial_w = 1;
-                memmove(rest, rest + n0, strlen(rest + n0) + 1);
-            } else if (c0 == 'u' && (c1 == 0x00E2 || c1 == 0x00EA || c1 == 'y' || c1 == 0x01A1)) {
-                has_medial_w = 1;
-                memmove(rest, rest + n0, strlen(rest + n0) + 1);
-            }
-        }
-    }
-
-    int coda_id = 0;
-    char vpart[128];
-    strcpy(vpart, rest);
-    size_t rlen = strlen(rest);
-    for (int i = 0; i < k_v5_num_raw_codas; i++) {
-        size_t clen = strlen(k_v5_raw_codas[i].raw);
-        if (rlen > clen && str_ends_with(rest, k_v5_raw_codas[i].raw)) {
-            coda_id = k_v5_raw_codas[i].canon_id;
-            memcpy(vpart, rest, rlen - clen);
-            vpart[rlen - clen] = '\0';
-            break;
-        }
-    }
-
-    int written = 0;
-    for (int i = 0; i < k_v5_num_rhyme_vowels; i++) {
-        if (strcmp(vpart, k_v5_rhyme_vowels[i].raw) == 0) {
-            int glide = k_v5_rhyme_vowels[i].glide_id;
-            if (!(glide != 0 && coda_id != 0)) {
-                if (onset_id && written < max_out)     out[written++] = onset_id;
-                if (has_medial_w && written < max_out) out[written++] = 7; /* TOK_MEDIAL_W */
-                if (written < max_out)                 out[written++] = 46 + k_v5_rhyme_vowels[i].nuc_idx * 6 + (int32_t)(tone - 1);
-                int fc = coda_id ? coda_id : glide;
-                if (fc && written < max_out)           out[written++] = fc;
-                return written;
-            }
-            break;
-        }
-    }
-
-    const char *q = toneless;
-    while (*q != '\0' && written < max_out) {
-        uint32_t cp = 0;
-        int n = utf8_decode(q, &cp);
-        if (n <= 0) break;
-        q += n;
-        if (cp >= 'a' && cp <= 'z') out[written++] = 130 + (int32_t)(cp - 'a');
-        else out[written++] = VTTS_TOK_UNK;
-    }
-    if (written == 0 && max_out > 0) out[written++] = VTTS_TOK_UNK;
-    return written;
-}
-
-/* ============================================================================
- * VietTTS-C99 v6 Phonemic G2P (22 Nuclei incl. 8 Rounded Nuclei, 1:1 g2p_vi_v6.py)
- * ============================================================================ */
 
 static const RhymeVowelEntry k_v6_rhyme_vowels[] = {
     /* Rounded / labialized nuclei: 14=oa, 15=oă, 16=oe, 17=uâ, 18=uê, 19=uy, 20=uyê, 21=uơ */
@@ -963,80 +654,13 @@ static int parse_syllable_v6_c(const char *word, int32_t *out, int max_out) {
     return written;
 }
 
-static int text_to_ids_v5_v6_impl(const char *text, int32_t *out_ids, int max_ids, int add_blank, int use_v6, int emit_space) {
+int vtts_text_to_ids_v7(const char *text, int32_t *out_ids, int max_ids, int add_blank) {
     if (!text || !out_ids || max_ids <= 0) return -1;
 
-    int max_cps = (int)strlen(text) + 16;
-    uint32_t *cps = (uint32_t *)malloc((size_t)max_cps * sizeof(uint32_t));
-    if (!cps) return -1;
-    int n_cps = utf8_to_lower_nfc_cps(text, cps, max_cps);
-    if (n_cps < 0) { free(cps); return -1; }
-
-    int norm_cap = n_cps * 16 + 256;
-    char *norm_buf = (char *)malloc((size_t)norm_cap);
-    if (!norm_buf) { free(cps); return -1; }
-    norm_buf[0] = '\0';
-    StrBuf sb = {norm_buf, 0, norm_cap, 0};
-
-    int i = 0;
-    while (i < n_cps) {
-        uint32_t cp = cps[i];
-        if (cp >= '0' && cp <= '9') {
-            int j = i;
-            while (j < n_cps && cps[j] >= '0' && cps[j] <= '9') j++;
-            if (j - i <= 12) {
-                uint64_t val = 0;
-                for (int k = i; k < j; k++) val = val * 10ULL + (uint64_t)(cps[k] - '0');
-                number_to_words_vi(&sb, val);
-                if (j + 1 < n_cps && (cps[j] == ',' || cps[j] == '.') &&
-                    cps[j + 1] >= '0' && cps[j + 1] <= '9') {
-                    int k = j + 1;
-                    while (k < n_cps && cps[k] >= '0' && cps[k] <= '9') k++;
-                    append_word(&sb, "phẩy");
-                    for (int m = j + 1; m < k; m++) append_word(&sb, k_digits[cps[m] - '0']);
-                    j = k;
-                }
-                sb_append_str(&sb, " ");
-            } else {
-                for (int k = i; k < j; k++) append_word(&sb, k_digits[cps[k] - '0']);
-                sb_append_str(&sb, " ");
-            }
-            i = j;
-            continue;
-        }
-        if (cp == '%') { sb_append_str(&sb, " phần trăm "); i++; continue; }
-        if (cp == 0x0111) {
-            int prev_space = sb_ends_with_space(&sb);
-            int next_alpha = (i + 1 < n_cps) && vi_is_alpha_cp(cps[i + 1]);
-            if (prev_space && !next_alpha) { sb_append_str(&sb, " đồng "); i++; continue; }
-        }
-        if (cp == ',' || cp == ';' || cp == ':') { sb_append_str(&sb, " , "); i++; continue; }
-        if (cp == '.' || cp == '!' || cp == '?' || cp == '\n') { sb_append_str(&sb, " . "); i++; continue; }
-        if (cp == '-' || cp == '/' || cp == '(' || cp == ')' || cp == '"' || cp == '\'' ||
-            cp == 0x201C || cp == 0x201D || cp == 0x2018 || cp == 0x2019 ||
-            cp == 0x2013 || cp == 0x2014 || cp == '\t' || cp == '\r' || cp == ' ') {
-            if (!sb_ends_with_space(&sb)) sb_append_str(&sb, " ");
-            i++;
-            continue;
-        }
-        sb_append_cp(&sb, cp);
-        i++;
-    }
-    free(cps);
-    if (sb.overflow) { free(norm_buf); return -1; }
-
-    int max_words = sb.len / 2 + 16;
-    char **words = (char **)malloc((size_t)max_words * sizeof(char *));
-    if (!words) { free(norm_buf); return -1; }
+    char *norm_buf = NULL;
+    char **words = NULL;
     int n_words = 0;
-    char *p = norm_buf;
-    while (*p != '\0') {
-        while (*p == ' ') p++;
-        if (*p == '\0') break;
-        if (n_words < max_words) words[n_words++] = p;
-        while (*p != '\0' && *p != ' ') p++;
-        if (*p == ' ') { *p = '\0'; p++; }
-    }
+    if (normalize_text_to_words(text, &norm_buf, &words, &n_words) != 0) return -1;
 
     int tmp_cap = max_ids;
     int32_t *raw_ids = (int32_t *)malloc((size_t)tmp_cap * sizeof(int32_t));
@@ -1052,11 +676,7 @@ static int text_to_ids_v5_v6_impl(const char *text, int32_t *out_ids, int max_id
             if (raw_len < tmp_cap) raw_ids[raw_len++] = VTTS_TOK_PERIOD;
             continue;
         }
-        raw_len += use_v6 ? parse_syllable_v6_c(words[w], raw_ids + raw_len, tmp_cap - raw_len)
-                          : parse_syllable_v5_c(words[w], raw_ids + raw_len, tmp_cap - raw_len);
-        if (emit_space && w + 1 < n_words && strcmp(words[w + 1], ",") != 0 && strcmp(words[w + 1], ".") != 0) {
-            if (raw_len < tmp_cap) raw_ids[raw_len++] = VTTS_TOK_SP;
-        }
+        raw_len += parse_syllable_v6_c(words[w], raw_ids + raw_len, tmp_cap - raw_len);
     }
     if (raw_len < tmp_cap) raw_ids[raw_len++] = VTTS_TOK_EOS;
 
@@ -1079,16 +699,4 @@ static int text_to_ids_v5_v6_impl(const char *text, int32_t *out_ids, int max_id
     out_ids[2 * raw_len] = 0;
     free(raw_ids);
     return out_len;
-}
-
-int vtts_text_to_ids_v5(const char *text, int32_t *out_ids, int max_ids, int add_blank) {
-    return text_to_ids_v5_v6_impl(text, out_ids, max_ids, add_blank, 0, 1);
-}
-
-int vtts_text_to_ids_v6(const char *text, int32_t *out_ids, int max_ids, int add_blank) {
-    return text_to_ids_v5_v6_impl(text, out_ids, max_ids, add_blank, 1, 1);
-}
-
-int vtts_text_to_ids_v7(const char *text, int32_t *out_ids, int max_ids, int add_blank) {
-    return text_to_ids_v5_v6_impl(text, out_ids, max_ids, add_blank, 1, 0);
 }

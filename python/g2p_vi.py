@@ -178,19 +178,37 @@ def normalize_vietnamese_text(text: str) -> str:
 
     while i < n:
         ch = s[i]
-        # Digits -> Vietnamese words (supports integer + optional decimal ',' or '.' followed by digits)
+        # Digits -> Vietnamese words (supports thousands '.' grouping and decimal ',' / '.')
         if "0" <= ch <= "9":
             j = i
             while j < n and "0" <= s[j] <= "9":
                 j += 1
-            num_str = s[i:j]
+            init_j = j
+            grp_end = j
+            total_digits = j - i
+            if total_digits <= 3 and s[i] != "0":
+                p = j
+                while (
+                    p + 3 < n
+                    and s[p] == "."
+                    and "0" <= s[p + 1] <= "9"
+                    and "0" <= s[p + 2] <= "9"
+                    and "0" <= s[p + 3] <= "9"
+                    and (p + 4 >= n or not ("0" <= s[p + 4] <= "9"))
+                ):
+                    p += 4
+                    total_digits += 3
+                if p > j:
+                    grp_end = p
+            num_str = "".join(c for c in s[i:grp_end] if c != ".")
+            j = grp_end
             # Limit to 12 digits to stay within uint64/int64 safely
             if len(num_str) <= 12:
                 if out and out[-1] != " ":
                     out.append(" ")
                 out.append(number_to_words_vi(int(num_str)))
-                # Check decimal part: ',' or '.' followed by digits (not followed by another sep)
-                if j + 1 < n and s[j] in (",", ".") and "0" <= s[j + 1] <= "9":
+                # Check decimal part: ',' (or '.' when not already thousands-grouped) followed by digits
+                if j + 1 < n and (s[j] == "," or (grp_end == init_j and s[j] == ".")) and "0" <= s[j + 1] <= "9":
                     k = j + 1
                     while k < n and "0" <= s[k] <= "9":
                         k += 1
@@ -206,6 +224,13 @@ def normalize_vietnamese_text(text: str) -> str:
                 for dch in num_str:
                     out.append(_DIGITS[ord(dch) - ord("0")] + " ")
             i = j
+            continue
+
+        if ch == "-" and i + 1 < n and "0" <= s[i + 1] <= "9" and (
+            i == 0 or s[i - 1] in (" ", "\t", "\r", "\n", "(", ",", ";", ":")
+        ):
+            out.append(" âm ")
+            i += 1
             continue
 
         if ch == "%":

@@ -15,9 +15,10 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "python"))
 
-from export_bin_v7 import design_pqmf_filters
+from export_bin_v8 import design_pqmf_filters
 from export_bin_v9 import prepare_tensors_v9, write_vtts_v9_binary
 from g2p_vi_v6 import text_to_ids_v7
+from ref_numpy_v8 import synthesize_text_chunks_np
 from ref_numpy_v9 import forward_v9_numpy, load_vtts_v9_binary
 
 
@@ -153,7 +154,13 @@ def main() -> None:
         # 1. Exact bit-parity check C99 FP32 vs NumPy FP32 across speakers 0 and 4!
         meta, tensors = load_vtts_v9_binary(paths["fp32"])
         for sid in (0, 2, 4):
-            y_np = forward_v9_numpy(meta, tensors, ids, speaker_id=sid, speed=1.0, natural_flow=True)
+            y_np = synthesize_text_chunks_np(
+                text,
+                int(meta["sample_rate"]),
+                lambda seg, _sid=sid: forward_v9_numpy(
+                    meta, tensors, text_to_ids_v7(seg, add_blank=False), speaker_id=_sid, speed=1.0, natural_flow=True
+                ),
+            )
             raw_f32 = td_p / f"c99_fp32_s{sid}.f32"
             wav_p = td_p / f"c99_fp32_s{sid}.wav"
             subprocess.run(

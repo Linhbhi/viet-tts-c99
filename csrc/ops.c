@@ -1751,6 +1751,7 @@ typedef struct {
     void *range_ctx;
 } PoolJob;
 
+static pthread_mutex_t g_dispatch_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_pool_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_pool_cv_go = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t  g_pool_cv_done = PTHREAD_COND_INITIALIZER;
@@ -1966,9 +1967,11 @@ static void run_single_thread(const PoolJob *job) {
 }
 
 static void dispatch_pool_job(PoolJob *job, int nt_req) {
+    pthread_mutex_lock(&g_dispatch_mtx);
     pool_ensure_init();
     int nt = (nt_req > 0 && nt_req < g_n_threads) ? nt_req : g_n_threads;
     if (nt <= 1) {
+        pthread_mutex_unlock(&g_dispatch_mtx);
         run_single_thread(job);
         return;
     }
@@ -1988,7 +1991,10 @@ static void dispatch_pool_job(PoolJob *job, int nt_req) {
     run_job_slice(0);
 
     for (int spin = 0; spin < VTTS_POOL_SPIN; spin++) {
-        if (__atomic_load_n(&g_pending, __ATOMIC_ACQUIRE) == 0) return;
+        if (__atomic_load_n(&g_pending, __ATOMIC_ACQUIRE) == 0) {
+            pthread_mutex_unlock(&g_dispatch_mtx);
+            return;
+        }
         cpu_spin_pause();
     }
     pthread_mutex_lock(&g_pool_mtx);
@@ -2014,6 +2020,7 @@ static void dispatch_pool_job(PoolJob *job, int nt_req) {
     }
     pthread_mutex_unlock(&g_pool_mtx);
 #endif
+    pthread_mutex_unlock(&g_dispatch_mtx);
 }
 
 static void dispatch_compute_job(PoolJob *job) {

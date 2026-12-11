@@ -22,6 +22,7 @@ __pycache__/
 *.onnx.json
 *.f32
 outputs_v8/
+outputs_v9*/
 teacher_samples/
 kaggle_job*/
 colab_job*/

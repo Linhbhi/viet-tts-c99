@@ -12,7 +12,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "python"))
 
 from g2p_vi_v6 import text_to_ids_v7  # noqa: E402
-from ref_numpy_v8 import forward_v8_numpy, generate_random_vtts_v8, load_vtts_v8_binary  # noqa: E402
+from ref_numpy_v8 import (  # noqa: E402
+    forward_v8_numpy,
+    generate_random_vtts_v8,
+    load_vtts_v8_binary,
+    synthesize_text_chunks_np,
+)
 
 
 def run_bin(bin_path: Path, model_path: Path, label: str, text: str, speaker: int = 0) -> np.ndarray:
@@ -56,9 +61,14 @@ def main() -> None:
             f"Q8={p_q8.stat().st_size/1e6:.2f}MB | Q4Q8={p_q4q8.stat().st_size/1e6:.2f}MB | Q4={p_q4.stat().st_size/1e6:.2f}MB"
         )
         meta_f, tensors_f = load_vtts_v8_binary(p_fp32)
-        ids = text_to_ids_v7(text, add_blank=False)
         for spk in (0, 2, 4):
-            py_f = forward_v8_numpy(meta_f, tensors_f, ids, speaker_id=spk, natural_flow=True)
+            py_f = synthesize_text_chunks_np(
+                text,
+                int(meta_f["sample_rate"]),
+                lambda seg, _spk=spk: forward_v8_numpy(
+                    meta_f, tensors_f, text_to_ids_v7(seg, add_blank=False), speaker_id=_spk, natural_flow=True
+                ),
+            )
             c_f = run_bin(bin_simd, p_fp32, f"{tier}_fp32_s{spk}", text, speaker=spk)
             md, s = snr_db(py_f, c_f)
             assert md < 1e-4 and s > 85.0, f"v8-{tier} spk={spk} FP32 parity failed: md={md}, snr={s}"

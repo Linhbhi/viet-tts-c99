@@ -43,17 +43,13 @@ $(BUILD_DIR)/test_kernels: $(CORE_SRCS) tests/test_kernels.c $(FLAGS_STAMP) | $(
 test:
 	$(MAKE) CFLAGS="$(CFLAGS) $(NATIVE_FLAGS)" $(BUILD_DIR)/vtts $(BUILD_DIR)/test_kernels
 	$(MAKE) scalar $(BUILD_DIR)/test_g2p_cli
-	@echo "=== [1/6] G2P Parity Test (Python vs C99) ==="
+	@echo "=== [1/4] G2P Parity Test (Python vs C99) ==="
 	python3 tests/test_g2p_parity.py
-	@echo "=== [2/6] Kernel SIMD + Loader Fuzz + WAV Tests (UBSan) ==="
+	@echo "=== [2/4] Kernel SIMD + Loader Fuzz + WAV + Fade Tests (UBSan) ==="
 	./$(BUILD_DIR)/test_kernels
-	@echo "=== [3/6] End-to-End Model Parity & Speed Benchmark (v5 FP32/Q8/Q4Q8/Q4) ==="
-	python3 tests/test_e2e_parity.py
-	@echo "=== [4/6] End-to-End Model Parity & Speed Benchmark (v7 MB-iSTFT-VITS-Lite) ==="
-	python3 tests/test_e2e_v7_parity.py
-	@echo "=== [5/6] End-to-End Model Parity & Speed Benchmark (v8 5-Speaker Distilled) ==="
+	@echo "=== [3/4] End-to-End Model Parity & Speed Benchmark (v8 5-Speaker Release) ==="
 	python3 tests/test_e2e_v8_parity.py
-	@echo "=== [6/6] End-to-End Model Parity & Speed Benchmark (v9 5-Speaker HiFT+NSF) ==="
+	@echo "=== [4/4] End-to-End Model Parity & Speed Benchmark (v9 5-Speaker HiFT+NSF) ==="
 	python3 tests/test_e2e_v9_parity.py
 
 wasm: | $(BUILD_DIR)

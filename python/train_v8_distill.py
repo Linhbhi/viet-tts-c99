@@ -42,8 +42,7 @@ for p in (str(PROJ_ROOT), str(ROOT_PY)):
 from export_bin_v8 import prepare_tensors_v8, write_vtts_v8_binary
 from g2p_vi import normalize_vietnamese_text
 from g2p_vi_v6 import parse_syllable_v6, text_to_ids_v7, TOK_BOS, TOK_COMMA, TOK_EOS, TOK_PERIOD
-from model_v7 import MultiResolutionSTFTLoss
-from model_v8 import LatentDiscriminator, VietTTSv8
+from model_v8 import LatentDiscriminator, MultiResolutionSTFTLoss, VietTTSv8
 from piper_vits.losses import discriminator_loss, feature_loss, generator_loss
 from piper_vits.mel_processing import mel_spectrogram_torch
 from piper_vits.models import MultiPeriodDiscriminator
