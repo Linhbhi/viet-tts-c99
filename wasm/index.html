@@ -249,7 +249,7 @@
     </footer>
   </div>
 
-  <script src="vtts.js"></script>
+  <script src="vtts.js?v=__VTTS_VER__"></script>
   <script>
     let ModuleRef = null;
     let lastWavBlob = null;
@@ -354,7 +354,9 @@
       }
     }
 
-    createVttsModule().then((mod) => {
+    createVttsModule({
+      locateFile: (path) => path.endsWith(".wasm") ? `${path}?v=__VTTS_VER__` : path
+    }).then((mod) => {
       ModuleRef = mod;
       fetchModel(modelSelect.value);
     });

@@ -102,7 +102,7 @@ CLI options:
 make test
 ```
 
-Runs 4 verification stages: G2P parity (35 Vietnamese test cases across Python and C99), UBSan SIMD/scalar/loader-fuzz/WAV/fade kernel tests, and end-to-end numerical parity + speed benchmarks (`v8` release and `v9`).
+Runs 4 verification stages: G2P parity (36 Vietnamese test cases across Python and C99), UBSan SIMD/scalar/loader-fuzz/WAV/fade kernel tests, and end-to-end numerical parity + speed benchmarks (`v8` release and `v9`).
 
 ---
 

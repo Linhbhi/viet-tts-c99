@@ -18,6 +18,7 @@ TEST_CASES = [
     "Nguyễn Hoàng Quân đi học Toán ở Hà Nội.",
     "Giá 250000đ giảm 25,5%, giếng nước quê tôi thật mát.",
     "Giá 150.000đ và 1.000.000đ, giảm 0.125%, nhiệt độ -5 độ C, 20-11, 1.500.000,5đ.",
+    "Giá 150,000đ và 1,000,000đ, giảm 0,125%, 1,500,000.5đ.",
     "Gì thế này? Gìn giữ bản sắc văn hóa dân tộc.",
     "Nghĩ ngợi, nghiêng ngả, khuỷu tay, ngoằn ngoèo, khuya rồi.",
     "Hoà bình và hòa bình, thuở xưa, huơ tay, tuyển sinh, luật pháp.",

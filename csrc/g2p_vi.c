@@ -302,25 +302,31 @@ static int normalize_text_to_words(const char *text, char **out_buf, char ***out
             while (j < n_cps && is_ascii_digit(cps[j])) j++;
             int init_j = j;
             int grp_end = j;
+            uint32_t grp_sep = 0;
             int total_digits = j - i;
-            if (total_digits <= 3 && cps[i] != '0') {
+            if (total_digits <= 3 && cps[i] != '0' && j < n_cps && (cps[j] == '.' || cps[j] == ',')) {
+                uint32_t cand_sep = cps[j];
                 int p = j;
-                while (p + 3 < n_cps && cps[p] == '.' &&
+                while (p + 3 < n_cps && cps[p] == cand_sep &&
                        is_ascii_digit(cps[p + 1]) && is_ascii_digit(cps[p + 2]) && is_ascii_digit(cps[p + 3]) &&
                        (p + 4 >= n_cps || !is_ascii_digit(cps[p + 4]))) {
                     p += 4;
                     total_digits += 3;
                 }
-                if (p > j) grp_end = p;
+                if (p > j) {
+                    grp_end = p;
+                    grp_sep = cand_sep;
+                }
             }
             j = grp_end;
             if (total_digits <= 12) {
                 uint64_t val = 0;
                 for (int k = i; k < grp_end; k++) {
-                    if (cps[k] != '.') val = val * 10ULL + (uint64_t)(cps[k] - '0');
+                    if (cps[k] != '.' && cps[k] != ',') val = val * 10ULL + (uint64_t)(cps[k] - '0');
                 }
                 number_to_words_vi(&sb, val);
-                if (j + 1 < n_cps && (cps[j] == ',' || (grp_end == init_j && cps[j] == '.')) &&
+                if (j + 1 < n_cps && (cps[j] == ',' || cps[j] == '.') &&
+                    (grp_end == init_j || cps[j] != grp_sep) &&
                     is_ascii_digit(cps[j + 1])) {
                     int k = j + 1;
                     while (k < n_cps && is_ascii_digit(cps[k])) k++;
@@ -333,7 +339,7 @@ static int normalize_text_to_words(const char *text, char **out_buf, char ***out
                 sb_append_str(&sb, " ");
             } else {
                 for (int k = i; k < grp_end; k++) {
-                    if (cps[k] != '.') append_word(&sb, k_digits[cps[k] - '0']);
+                    if (cps[k] != '.' && cps[k] != ',') append_word(&sb, k_digits[cps[k] - '0']);
                 }
                 sb_append_str(&sb, " ");
             }

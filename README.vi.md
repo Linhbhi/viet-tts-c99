@@ -102,7 +102,7 @@ Các tham số CLI:
 make test
 ```
 
-Chạy 4 bước kiểm thử: đối chiếu G2P (35 câu tiếng Việt giữa Python và C99), kiểm tra kernel SIMD/scalar/fuzz loader/WAV/fade với UBSan, và đối chiếu sai số + tốc độ end-to-end (`v8` release và `v9`).
+Chạy 4 bước kiểm thử: đối chiếu G2P (36 câu tiếng Việt giữa Python và C99), kiểm tra kernel SIMD/scalar/fuzz loader/WAV/fade với UBSan, và đối chiếu sai số + tốc độ end-to-end (`v8` release và `v9`).
 
 ---
 

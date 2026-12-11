@@ -35,7 +35,7 @@ jobs:
       - name: Stage GitHub Pages site + Release v1.0.0 weights
         run: |
           mkdir -p _site/models
-          cp wasm/index.html _site/index.html
+          sed "s/__VTTS_VER__/${GITHUB_SHA::8}/g" wasm/index.html > _site/index.html
           cp build/vtts.js _site/vtts.js
           cp build/vtts.wasm _site/vtts.wasm
           curl -fL --retry 3 --retry-delay 2 -o _site/models/viet_tts_v8_q4q8.vtts \
